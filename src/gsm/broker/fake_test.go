@@ -31,6 +31,7 @@ type fakeEngine struct {
 	deaf       bool              // the game ignores its input
 	networks   map[string]string // server by id
 	stops      []time.Duration
+	onCreate   func()
 }
 
 type fakeContainer struct {
@@ -70,6 +71,9 @@ func (f *fakeEngine) Pull(_ context.Context, image string, progress func(done, t
 func (f *fakeEngine) Create(_ context.Context, c Spec) (string, error) {
 	if _, err := createBody(c); err != nil {
 		return "", err
+	}
+	if f.onCreate != nil {
+		f.onCreate()
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()

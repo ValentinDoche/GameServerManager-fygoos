@@ -67,6 +67,15 @@ At most 128 requests at a time, 64 of them for logs.
   before is kept. If it cannot be read, the broker does not start.
 - Folders are reached by id under `-servers` only, through `os.Root`: a link made
   by a game leads nowhere else.
+- Docker only takes a path for a mount, and looks it up itself, when it makes and
+  when it starts a container. (`/proc/<pid>/fd/<n>` of the opened folder does not
+  work: `runc` mounts from the mount namespace of the container, and the kernel
+  refuses a folder opened in another one, EINVAL.) So just before each of the two,
+  the broker checks again that the path is the folder it opened (same inode, no
+  link on the way) and that only root could change it, as at the start. If not, the
+  container is removed, not started. What is left: whoever is root, or who gets
+  the right to write from root between the check and the mount, a few tenths of a
+  second later. Containers already running keep the folder they were given.
 - `cleanup` is the exception: it removes every container and network with our
   label, in the registry or not. It touches no folder. It exits with 0 only after
   Docker, asked again at the end, has none left; 1 when something is left, named on

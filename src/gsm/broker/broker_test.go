@@ -416,3 +416,34 @@ func TestCleanupOnlySucceedsWhenDockerSaysThatNothingIsLeft(t *testing.T) {
 		t.Errorf("without Docker: %v", err)
 	}
 }
+
+func TestAFolderReplacedOnTheWayIsNeverMounted(t *testing.T) {
+	for _, when := range []string{"before", "while the game is made", "while the installation is made"} {
+		f, dir := newFake(), t.TempDir()
+		b, _ := startBroker(t, options(dir, f, &fakeMeter{}))
+		id, path := testID, b.folders.path
+		replace := func() {
+			if err := os.Rename(path, path+".old"); err != nil {
+				t.Skip(err) // Windows
+			}
+			ok(t, os.MkdirAll(filepath.Join(path, id), 0o700))
+		}
+		if when == "while the installation is made" {
+			f.onCreate = replace
+			ok(t, b.Install(t.Context(), id, request(3979)))
+			waitPhase(t, b, id, wire.Failed)
+		} else {
+			ok(t, b.Install(t.Context(), id, request(3979)))
+			waitPhase(t, b, id, wire.Stopped)
+			if when == "before" {
+				replace()
+			} else {
+				f.onCreate = replace
+			}
+			wantCode(t, b.Start(t.Context(), id), wire.CodeStart)
+		}
+		if f.left() != 0 {
+			t.Errorf("%s: a container was left", when)
+		}
+	}
+}

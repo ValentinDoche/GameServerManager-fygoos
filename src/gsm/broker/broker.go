@@ -439,7 +439,11 @@ func (b *Broker) launch(ctx context.Context, c Spec) (id string, err error) {
 	if id, err = b.opt.Engine.Create(ctx, c); err != nil {
 		return "", err
 	}
-	if err := b.opt.Engine.Start(ctx, id); err != nil {
+	// Docker mounts the folder now, by its path.
+	if _, err = b.folders.Path(c.Server); err == nil {
+		err = b.opt.Engine.Start(ctx, id)
+	}
+	if err != nil {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), engineTimeout)
 		defer cancel()
 		return "", errors.Join(err, b.opt.Engine.Remove(ctx, id))

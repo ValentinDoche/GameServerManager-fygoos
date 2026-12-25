@@ -58,12 +58,31 @@ func (f *Folders) check(id string) error {
 	return nil
 }
 
-// Path is the folder to mount.
+// Path is the folder to mount. Docker only takes a path, and looks it up again
+// when it makes and when it starts a container: Path says that it leads, now, to
+// the folder this broker opened, and that only root could change that.
 func (f *Folders) Path(id string) (string, error) {
 	if err := f.check(id); err != nil {
 		return "", err
 	}
-	return filepath.Join(f.path, id), nil
+	if os.Geteuid() == 0 { // not in tests
+		if err := Trusted(f.path); err != nil {
+			return "", err
+		}
+	}
+	path := filepath.Join(f.path, id)
+	ours, err := f.root.Lstat(id)
+	if err != nil {
+		return "", err
+	}
+	found, err := os.Lstat(path)
+	if err != nil {
+		return "", err
+	}
+	if real, err := filepath.EvalSymlinks(path); err != nil || real != path || !os.SameFile(ours, found) {
+		return "", fmt.Errorf("%s was replaced (it leads to %q, %v)", path, real, err)
+	}
+	return path, nil
 }
 
 func (f *Folders) open(id string) (*os.Root, error) {
