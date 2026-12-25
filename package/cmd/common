@@ -16,7 +16,10 @@ GAME_IDS=20 # MaxServers in src/gsm/broker/broker.go
 
 APP_DIR="$(readlink -f -- "${TRIM_APPDEST}")"
 VAR_DIR="$(readlink -f -- "${TRIM_PKGVAR}")"
+# The desktop entry names app.sock, a link made by root: the web server may write
+# only in run/, where its socket is.
 APP_SOCK="${APP_DIR}/app.sock"
+WEB_SOCK="${APP_DIR}/run/app.sock"
 BROKER_SOCK="${VAR_DIR}/broker.sock"
 
 # Show a message to the user, keep it in scripts.log, and abort.
@@ -99,7 +102,7 @@ end_all() {
   local status=0
   end serve || status=1
   end broker || status=1
-  rm -f -- "$APP_SOCK" "$BROKER_SOCK"
+  rm -f -- "$APP_SOCK" "$WEB_SOCK" "$BROKER_SOCK"
   return "$status"
 }
 

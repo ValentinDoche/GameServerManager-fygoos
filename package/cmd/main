@@ -52,10 +52,14 @@ take_share() { # real path
 }
 
 # The web server must not be able to replace anything that root runs or reads.
-# Only its own folder and app.sock are its own.
+# Only its private folder and the one of its socket are its own.
 secure_folders() { # servers folder
   local dir
-  for dir in "$1" "${VAR_DIR}/broker" "${VAR_DIR}/web"; do
+  if is_root; then
+    # Closed first: a link could be put in place of run/ otherwise.
+    chown root:root "$APP_DIR" && chmod 00755 "$APP_DIR" || fail "Cannot use ${APP_DIR}."
+  fi
+  for dir in "$1" "${VAR_DIR}/broker" "${VAR_DIR}/web" "${APP_DIR}/run"; do
     [ ! -L "$dir" ] && mkdir -p -- "$dir" || fail "Cannot use $dir: it must be a folder, not a link."
   done
   if is_root; then
@@ -63,15 +67,16 @@ secure_folders() { # servers folder
     chown root:root "$1" "$VAR_DIR" "${VAR_DIR}/broker" || fail "Cannot use $1 or ${VAR_DIR}."
     [ "$(stat -c %u:%g -- "${VAR_DIR}/web")" = "$WEB_ID:$WEB_ID" ] \
       || chown -hR "$WEB_ID:$WEB_ID" "${VAR_DIR}/web" || fail "Cannot use ${VAR_DIR}/web."
-    # The web server creates app.sock there; the sticky bit keeps it away from
-    # the rest.
-    chown "root:$WEB_ID" "$APP_DIR" && chmod 1775 "$APP_DIR" \
+    # Its own as the owner, not through a group: on FygoOS a group that the mode
+    # shows as allowed to write is not always (measured on 1.2.1010).
+    chown -h "$WEB_ID:$WEB_ID" "${APP_DIR}/run" \
       && chown -hR root:root "${APP_DIR}/bin" "${APP_DIR}/ui" && chmod -R go-w "${APP_DIR}/bin" "${APP_DIR}/ui" \
       || fail "Cannot use ${APP_DIR}."
   fi
   # 711: the web server passes through, to the socket of the broker. The servers
   # are for root only, as the broker makes this folder: Docker mounts each one.
-  chmod 711 "$VAR_DIR" && chmod 700 "$1" "${VAR_DIR}/broker" "${VAR_DIR}/web" || fail "Cannot use $1 or ${VAR_DIR}."
+  # The gateway of FygoOS, a user we do not know, goes through run/.
+  chmod 711 "$VAR_DIR" && chmod 755 "${APP_DIR}/run" && chmod 700 "$1" "${VAR_DIR}/broker" "${VAR_DIR}/web" || fail "Cannot use $1 or ${VAR_DIR}."
   check_path "$1"
   check_path "$VAR_DIR"
 }
@@ -166,7 +171,7 @@ start() {
   check_users
   ! is_root || take_share "$share"
   secure_folders "$servers"
-  for path in "$share" "$servers" "$VAR_DIR" "${VAR_DIR}/broker" "${APP_DIR}/bin"; do log_rights ready "$path"; done
+  for path in "$share" "$servers" "$VAR_DIR" "${VAR_DIR}/broker" "$APP_DIR" "${APP_DIR}/bin" "${APP_DIR}/run"; do log_rights ready "$path"; done
   rotate "${VAR_DIR}/broker.log"
   rotate "${VAR_DIR}/server.log"
   for path in "$bin" "${VAR_DIR}/web"; do
@@ -185,10 +190,11 @@ start() {
     >> "${VAR_DIR}/broker.log" 2>&1 < /dev/null 9>&- &
   wait_socket broker "$BROKER_SOCK" 20 || give_up "The part that runs the game servers did not start." "${VAR_DIR}/broker.log"
 
-  nohup "${env[@]}" "${AS_WEB[@]}" "$bin" serve -socket "$APP_SOCK" -broker "$BROKER_SOCK" \
+  nohup "${env[@]}" "${AS_WEB[@]}" "$bin" serve -socket "$WEB_SOCK" -broker "$BROKER_SOCK" \
     -state "${VAR_DIR}/web" -prefix "$PREFIX" \
     >> "${VAR_DIR}/server.log" 2>&1 < /dev/null 9>&- &
-  wait_socket serve "$APP_SOCK" 10 || give_up "The web server did not start." "${VAR_DIR}/server.log"
+  wait_socket serve "$WEB_SOCK" 10 || give_up "The web server did not start." "${VAR_DIR}/server.log"
+  ln -sfn run/app.sock "$APP_SOCK" || give_up "The link to the web server cannot be made." "$APP_DIR"
 
   # The broker may have ended meanwhile.
   running current || give_up "The part that runs the game servers stopped." "${VAR_DIR}/broker.log"

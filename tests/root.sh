@@ -34,13 +34,14 @@ HOME_DIR=/var/apps/gameservermanager CMD=/var/apps/gameservermanager/cmd
 WEB=2000005190 GAME=2000005191 PACKAGE=990
 
 # As FygoOS lays an app out, in the worst case: the user of the package owns
-# everything, the shared folder too (measured on FygoOS 1.2.1010).
+# the data and the shared folder (measured on FygoOS 1.2.1010).
 lay_out() {
   mkdir -p "$OUT" "$APP" "$VAR" "$SHARE" "$HOME_DIR/shares"
   [ -d "$CMD" ] || cp -r /test/pkg/cmd "$CMD"
   ln -sfn "$APP" "$HOME_DIR/target"; ln -sfn "$VAR" "$HOME_DIR/var"; ln -sfn "$SHARE" "$HOME_DIR/shares/GameServers"
   unpack /test/pkg "$APP"
-  chown -R $PACKAGE:$PACKAGE "$APP" "$VAR" "$SHARE"
+  chown -R $PACKAGE:$PACKAGE "$VAR" "$SHARE"
+  chown -R root:root "$APP"; chmod 775 "$APP" # measured too
   chmod 700 "$SHARE"
 }
 as_web() { setpriv --reuid=$WEB --regid=$WEB --clear-groups "$@"; }
@@ -68,6 +69,10 @@ check "web server cannot replace the broker's folder" no "$(yes as_web mv "$VAR/
 check "web server cannot change the program" no "$(yes as_web sh -c "echo x >> $APP/bin/$BIN")"
 check "web server cannot replace the program" no "$(yes as_web mv "$APP/bin" "$APP/bin2")"
 check "web server cannot change the desktop entry" no "$(yes as_web sh -c "echo x >> $APP/ui/config")"
+check "web server cannot write in the folder of the app" no "$(yes as_web touch "$APP/x")"
+check "web server cannot replace app.sock" "no no no" "$(yes as_web rm -f "$APP/app.sock") $(yes as_web ln -sfn /tmp "$APP/app.sock") $(yes as_web mv "$APP/run" "$APP/run2")"
+check "folder of the app: root, run/ for the web server only" "0:0 755 $WEB:$WEB 755" "$(stat -c '%u:%g %a' "$APP" "$APP/run" | xargs)"
+check "window answers to a user we do not know" 200 "$(setpriv --reuid=33 --regid=33 --clear-groups curl -s -m 5 -o /dev/null -w '%{http_code}' --unix-socket "$APP/app.sock" http://x/app/gameservermanager/)"
 check "web server cannot write to the servers" no "$(yes as_web touch "$SHARE/servers/x")"
 check "logs for root only" 600 "$(stat -c %a "$VAR/broker.log" "$VAR/server.log" | sort -u)"
 check "without Docker: started, said in the log" "$([ "${GSM_TEST_DOCKER:-}" = 1 ] && echo no || echo yes)" "$(yes grep -q 'Docker does not answer' "$VAR/scripts.log")"
@@ -143,7 +148,7 @@ chmod 755 "$(dirname "$SHARE")"
 check "stop before the closed volume" 0 "$(cmd main stop)"
 chmod 700 /vol1
 refused "volume closed to the web server" "^User number $WEB, .*may not enter /vol1:"
-check "volume closed to the web server: rights in the log" 1 "$(tail -n 20 "$VAR/scripts.log" | grep -c "start: /vol1: owner 0, group 0, mode 700, user $WEB may: ---")"
+check "volume closed to the web server: rights in the log" 1 "$(tail -n 60 "$VAR/scripts.log" | grep -c "start: /vol1: owner 0, group 0, mode 700, user $WEB may: ---")"
 chmod 755 /vol1
 
 # The socket is there a moment before the web server may use it.
