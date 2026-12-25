@@ -1,0 +1,179 @@
+#!/bin/bash
+# The part of tests/integration.sh that needs root. It runs in its own mounts
+# and processes, then in its own root folder: /vol1, /var/apps and the accounts
+# are stand-ins in memory, /usr is read-only. Nothing of the machine is touched.
+#   root.sh outside <empty folder> <unpacked package> <fake program>
+set -u
+
+if [ "${1:-}" = outside ]; then
+  R="${2:?}"
+  [ "$$" = 1 ] && [ -d "$R" ] && [ -z "$(ls -A "$R")" ] || { echo "FAIL not in a sandbox"; exit 1; }
+  mount --make-rprivate / && mount -t tmpfs -o mode=755 tmpfs "$R" || exit 1
+  mkdir -p "$R"/{usr,proc,dev,etc,run,root,var,vol1,test} && mkdir -m 1777 "$R/tmp" || exit 1
+  mount --bind /usr "$R/usr" && mount -o remount,bind,ro "$R/usr" && mount -t proc proc "$R/proc" || exit 1
+  for d in null zero urandom; do touch "$R/dev/$d" && mount --bind "/dev/$d" "$R/dev/$d" || exit 1; done
+  ln -s /proc/self/fd "$R/dev/fd"
+  for d in bin sbin lib lib64; do [ ! -e "/$d" ] || ln -s "usr/$d" "$R/$d"; done
+  ln -s /run "$R/var/run"
+  printf 'root:x:0:0::/root:/bin/sh\npackage:x:990:990::/:/usr/sbin/nologin\n' > "$R/etc/passwd"
+  printf 'root:x:0:\npackage:x:990:\n' > "$R/etc/group"
+  cp -a /etc/alternatives /etc/ld.so.cache "$R/etc/" 2>/dev/null
+  if [ "${GSM_TEST_DOCKER:-}" = 1 ]; then
+    touch "$R/run/docker.sock" && mount --bind /var/run/docker.sock "$R/run/docker.sock" || exit 1
+  fi
+  cp -r "$3" "$R/test/pkg" && cp "$4" "$R/test/fake" && cp "$(dirname "$0")"/*.sh "$R/test/" || exit 1
+  touch "$R/test/sandbox"
+  exec chroot "$R" /bin/bash /test/root.sh inside
+fi
+
+[ "${1:-}" = inside ] && [ -f /test/sandbox ] || { echo "Started by tests/integration.sh only."; exit 1; }
+. /test/lib.sh
+FAKE=/test/fake OUT=/test/out
+APP=/vol1/@appcenter/gameservermanager VAR=/vol1/@appdata/gameservermanager SHARE=/vol1/@appshare/GameServers
+HOME_DIR=/var/apps/gameservermanager CMD=/var/apps/gameservermanager/cmd
+WEB=2000005190 GAME=2000005191 PACKAGE=990
+
+# As FygoOS lays an app out, in the worst case: the user of the package owns
+# everything.
+lay_out() {
+  mkdir -p "$OUT" "$APP" "$VAR" "$SHARE" "$HOME_DIR/shares"
+  [ -d "$CMD" ] || cp -r /test/pkg/cmd "$CMD"
+  ln -sfn "$APP" "$HOME_DIR/target"; ln -sfn "$VAR" "$HOME_DIR/var"; ln -sfn "$SHARE" "$HOME_DIR/shares/GameServers"
+  unpack /test/pkg "$APP"
+  chown -R $PACKAGE:$PACKAGE "$APP" "$VAR" "$SHARE"
+  chmod 700 "$SHARE"
+}
+as_web() { setpriv --reuid=$WEB --regid=$WEB --clear-groups "$@"; }
+line() { grep "^$1 " "$APP/fake/calls" | tail -n 1; }
+uninstall() { export TRIM_APP_STATUS=UNINSTALL wizard_delete_data="$1"; cmd uninstall_callback; }
+export TRIM_APPDEST=$HOME_DIR/target TRIM_PKGVAR=$HOME_DIR/var TRIM_TEMP_LOGFILE=/tmp/err
+export TRIM_APPNAME=gameservermanager TRIM_USERNAME=package TRIM_DATA_SHARE_PATHS=$SHARE
+
+### Users and rights
+lay_out; use_fake
+check install_callback 0 "$(cmd install_callback)"
+r="$(cmd main start)"; check start 0 "$r"; [ "$r" = 0 ] || dump
+check status 0 "$(cmd main status)"
+check "window answers" 200 "$(code)"
+check "broker runs as root" 1 "$(line broker | grep -c 'uid=0 gid=0 ')"
+check "web server: its own number, no group, no capability" 1 "$(line serve | grep -c "uid=$WEB gid=$WEB groups=\[\] capbnd=0000000000000000 ")"
+check "broker is told both users" "$WEB $WEB $GAME $GAME" "$(arg broker web-uid) $(arg broker web-gid) $(arg broker game-uid) $(arg broker game-gid)"
+check "folders of the broker belong to root" "0:0 755 0:0 711 0:0 700" "$(stat -c '%u:%g %a' "$SHARE/servers" "$VAR" "$VAR/broker" | xargs)"
+check "folder of the web server is its own" "$WEB:$WEB 700" "$(stat -c '%u:%g %a' "$VAR/web")"
+check "shared folder: owner and rights left as they were" "$PACKAGE:$PACKAGE 700" "$(stat -c '%u:%g %a' "$SHARE")"
+check "web server cannot read the broker's folder" no "$(yes as_web ls "$VAR/broker")"
+check "web server cannot replace the broker's folder" no "$(yes as_web mv "$VAR/broker" "$VAR/broker2")"
+check "web server cannot change the program" no "$(yes as_web sh -c "echo x >> $APP/bin/$BIN")"
+check "web server cannot replace the program" no "$(yes as_web mv "$APP/bin" "$APP/bin2")"
+check "web server cannot change the desktop entry" no "$(yes as_web sh -c "echo x >> $APP/ui/config")"
+check "web server cannot write to the servers" no "$(yes as_web touch "$SHARE/servers/x")"
+check "logs for root only" 600 "$(stat -c %a "$VAR/broker.log" "$VAR/server.log" | sort -u)"
+check "without Docker: started, said in the log" "$([ "${GSM_TEST_DOCKER:-}" = 1 ] && echo no || echo yes)" "$(yes grep -q 'Docker does not answer' "$VAR/scripts.log")"
+
+# A process of the web user that calls itself the broker.
+kill_program broker
+setpriv --reuid=$WEB --regid=$WEB --clear-groups "$APP/bin/$BIN" broker -socket /tmp/x.sock -docker x -servers x -state /tmp -web-uid 1 -web-gid 1 -game-uid 1 -game-gid 1 >/dev/null 2>&1 &
+false_broker=$!
+for ((n = 0; n < 50; n++)); do [ "$(count broker)" = 1 ] && break; sleep 0.1; done
+check "a broker that is not root is not the broker" "1 3" "$(count broker) $(cmd main status)"
+kill -KILL "$false_broker"; wait "$false_broker" 2>/dev/null
+check stop 0 "$(cmd main stop)"
+
+refused() { # name, message
+  check "$1: start refused" 1 "$(cmd main start)"
+  check "$1: message" 1 "$(grep -c "$2" /tmp/err)"
+  check "$1: no program" "0 0" "$(count broker) $(count serve)"
+}
+for id in $WEB $GAME; do
+  echo "someone:x:$id:$id::/:/bin/sh" >> /etc/passwd
+  refused "number $id taken" "$id.*already used"
+  sed -i /someone/d /etc/passwd
+  chown $id "$SHARE"
+  refused "shared folder of $id" "of the folder $SHARE are too open"
+  chown $PACKAGE "$SHARE"
+done
+chgrp $GAME "$SHARE" && chmod 770 "$SHARE"
+refused "shared folder writable by the group of the games" "of the folder $SHARE are too open"
+chmod 1770 "$SHARE"
+refused "same with the sticky bit" "of the folder $SHARE are too open"
+chgrp $PACKAGE "$SHARE" && chmod 770 "$SHARE"
+r="$(cmd main start)"; check "shared folder writable by another group: start" 0 "$r"; [ "$r" = 0 ] || dump
+chmod 700 "$SHARE"
+
+# The socket is there a moment before the web server may use it.
+check "stop before the slow broker" 0 "$(cmd main stop)"
+mode broker-slow-rights
+r="$(cmd main start)"; check "broker that opens its socket slowly: start" 0 "$r"; [ "$r" = 0 ] || dump
+mode ""
+
+### Upgrade
+mkdir -p "$SHARE/servers/a1/world" "$SHARE/backups/a1" /vol1/other
+echo world > "$SHARE/servers/a1/world/level.dat"
+ln -s /vol1/other "$SHARE/servers/a1/link"
+echo mine > "$SHARE/personal.txt"; echo mine > /vol1/other/file
+chown -hR $GAME:$GAME "$SHARE/servers/a1"
+cleanups="$(calls cleanup)"
+cp -r /test/pkg /test/new
+upgrade /test/new
+check "upgrade: worlds kept, same owner" "world $GAME" "$(cat "$SHARE/servers/a1/world/level.dat") $(stat -c %u "$SHARE/servers/a1/world/level.dat")"
+check "upgrade: settings kept" yes "$(yes [ -f "$VAR/broker/state.json" ])"
+check "upgrade: no game server stopped" "$cleanups" "$(calls cleanup)"
+
+### Uninstall
+check "uninstall, keep" 0 "$(uninstall false)"
+check "uninstall, keep: worlds and settings kept" "world yes" "$(cat "$SHARE/servers/a1/world/level.dat") $(yes [ -f "$VAR/broker/state.json" ])"
+check "uninstall, keep: game servers removed" $((cleanups + 1)) "$(calls cleanup)"
+
+check "start again" 0 "$(cmd main start)"
+mode cleanup-error
+check "game servers not removed: uninstall, delete" 0 "$(uninstall true)"
+check "game servers not removed: worlds kept" world "$(cat "$SHARE/servers/a1/world/level.dat")"
+check "game servers not removed: message" 1 "$(stderr_has '^Nothing deleted: a game server may still')"
+mode ""
+
+mv "$SHARE/backups" /vol1/other/backups && ln -s /vol1/other/backups "$SHARE/backups"
+mkdir -p "$SHARE/servers/a1/mounted" && mount --bind /vol1/other "$SHARE/servers/a1/mounted"
+check "folder mounted in servers: uninstall, delete" 0 "$(uninstall true)"
+check "folder mounted in servers: not deleted" "world mine" "$(cat "$SHARE/servers/a1/world/level.dat") $(cat /vol1/other/file)"
+check "backups is a link: not followed" "yes yes" "$(yes [ -L "$SHARE/backups" ]) $(yes [ -d /vol1/other/backups/a1 ])"
+umount "$SHARE/servers/a1/mounted" && rm "$SHARE/backups" && mkdir -p "$SHARE/backups/a1"
+
+check "start before the last uninstall" 0 "$(cmd main start)"
+check "uninstall, delete" 0 "$(uninstall true)"
+check "uninstall, delete: no message" "" "$(cat "$OUT/stderr")"
+check "uninstall, delete: servers and backups gone, the rest kept" personal.txt "$(ls "$SHARE")"
+check "uninstall, delete: settings gone" "" "$(ls -A "$VAR")"
+check "uninstall, delete: target of a link kept" mine "$(cat /vol1/other/file)"
+check "uninstall, delete: no program left" "0 0" "$(count broker) $(count serve)"
+
+mkdir -p "$SHARE/servers/a1"
+rm "$APP/bin/$BIN"
+check "program gone: uninstall, delete" 0 "$(uninstall true)"
+check "program gone: worlds kept" yes "$(yes [ -d "$SHARE/servers/a1" ])"
+
+### The programs of the package
+lay_out
+container=""
+if [ "${GSM_TEST_DOCKER:-}" = 1 ]; then
+  # A container of someone else must survive the stop and the uninstall.
+  image="gsm-scripts-test:$RANDOM"
+  tar -cC /test fake | docker import - "$image" >/dev/null
+  container="$(docker run -d --network none "$image" /fake sleep)"
+fi
+r="$(cmd main start)"; check "package: start" 0 "$r"; [ "$r" = 0 ] || dump
+check "package: status" 0 "$(cmd main status)"
+check "package: window answers" "[23]..|403" "$(code)"
+check "package: users" "0 $WEB" "$(stat -c %u "/proc/$(pids broker)") $(stat -c %u "/proc/$(pids serve)")"
+check "package: web server refuses root" "[1-9]|1[01].|12[0-3]" "$(timeout 10 "$APP/bin/$BIN" serve -socket /tmp/r.sock -broker "$VAR/broker.sock" -state /tmp -prefix /x >/dev/null 2>&1; echo $?)"
+export TRIM_APP_STATUS=UPGRADE
+check "package: upgrade" "0 0 0" "$(cmd main stop) $(cmd uninstall_callback) $(cmd main start)"
+unset TRIM_APP_STATUS
+check "package: uninstall, delete" 0 "$(uninstall true)"
+check "package: nothing left but the user's file" "0 0 1" "$(count broker) $(count serve) $(find "$SHARE" "$VAR" -mindepth 1 | wc -l)"
+if [ -n "$container" ]; then
+  check "container of someone else still running" true "$(docker inspect -f '{{.State.Running}}' "$container")"
+  docker rm -f "$container" >/dev/null; docker rmi "$image" >/dev/null
+else
+  echo "skip real Docker: GSM_TEST_DOCKER=1, on a throwaway machine only"
+fi
+finish "as root"

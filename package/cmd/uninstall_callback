@@ -1,0 +1,81 @@
+#!/bin/bash
+# Stop the app and every game server, remove their containers, then delete the
+# worlds and settings only if the user asked to. Never fails: what FygoOS does
+# with an uninstall that reports an error is unknown.
+. "$(dirname "$0")/common"
+
+# FygoOS also runs this script of the old package during an upgrade: the games
+# go on, nothing is removed.
+upgrading && exit 0
+
+say() { echo "$1" >&2; }
+
+# Print the real folder behind $1, which may be a symbolic link, if it is one of
+# ours in a volume or in the folder of the app.
+real_dir() { # path, var|share
+  local real
+  real="$(readlink -f -- "$1" 2>/dev/null)"
+  if [ -z "$real" ] || [ ! -d "$real" ]; then
+    say "Folder not found, nothing deleted: $1"
+    return 1
+  fi
+  case "$2:$real/" in
+    share:/vol*/"${SHARE}"/) echo "$real" ;;
+    var:/vol*/gameservermanager/*|var:/var/apps/gameservermanager/?*) echo "$real" ;;
+    *) say "Unexpected folder, nothing deleted: $real"; return 1 ;;
+  esac
+}
+
+# Something else mounted on or under this folder: it is not ours to delete.
+has_mount() {
+  awk -v d="$1" '$5 == d || index($5, d "/") == 1 { found = 1 } END { exit !found }' /proc/self/mountinfo
+}
+
+# Delete one folder of the app in the shared folder. rm does not follow links.
+delete_folder() { # shared folder, name
+  local dir="$1/$2"
+  if [ -L "$dir" ]; then
+    say "Not deleted, it is a link: $dir"
+  elif [ -d "$dir" ]; then
+    if has_mount "$dir"; then
+      say "Not deleted, another folder is mounted in it: $dir"
+    else
+      rm -rf -- "$dir" || say "Some files could not be deleted: $dir"
+    fi
+  fi
+}
+
+if [ -d "$VAR_DIR" ]; then lock || say "Another start or stop is still running."; fi
+end_all || say "Game Server Manager could not be stopped."
+
+# Asks each game server to save and stop, then removes our containers and networks.
+removed=true
+bin="$(server_bin)"
+if ! [ -x "$bin" ]; then
+  removed=false
+  say "The program of Game Server Manager is gone: its containers, if any, are still in Docker."
+elif ! timeout -k 10 300 "$bin" cleanup -docker "$DOCKER_SOCK" -timeout 60s >&2 9>&-; then
+  removed=false
+  say "Some game servers could not be removed. Look for their containers in Docker."
+fi
+
+if [ "${wizard_delete_data:-false}" != "true" ]; then
+  echo "Worlds and backups are kept in the ${SHARE} shared folder: $(share_dir)"
+elif [ "$removed" = false ]; then
+  say "Nothing deleted: a game server may still use its files. Delete the servers and backups folders of the ${SHARE} shared folder yourself."
+else
+  if ! share="$(share_dir)"; then
+    say "The ${SHARE} shared folder was not found, nothing deleted in it."
+  elif share="$(real_dir "$share" share)"; then
+    delete_folder "$share" servers
+    delete_folder "$share" backups
+  fi
+  if var="$(real_dir "$VAR_DIR" var)"; then
+    if has_mount "$var"; then
+      say "Not deleted, another folder is mounted in it: $var"
+    else
+      find "$var" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + || say "Some settings could not be deleted: $var"
+    fi
+  fi
+fi
+exit 0

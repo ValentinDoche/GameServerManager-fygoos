@@ -1,0 +1,15 @@
+appname=gameservermanager
+version=0.1.0-1
+display_name=Game Server Manager
+desc=<p>Install, start and manage game servers on your NAS. Each server runs in its own Docker container. Not affiliated with the game publishers.</p><p><br><a href="https://github.com/ValentinDoche/GameServerManager-fygoos">Package repository</a></p>
+source=thirdparty
+platform=all
+os_min_version=1.2.1010
+maintainer=ValentinD
+maintainer_url=https://github.com/ValentinDoche/GameServerManager-fygoos
+distributor=ValentinD
+desktop_uidir=ui
+desktop_applaunchname=gameservermanager.main
+checkport=false
+ctl_stop=true
+changelog=First version: install, start and manage game servers, each in its own Docker container.

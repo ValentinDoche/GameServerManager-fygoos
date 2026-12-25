@@ -1,0 +1,148 @@
+#!/bin/bash
+# Two programs, one binary: the broker (root, the only one that talks to Docker)
+# and the web server (a user without rights). The game servers are containers of
+# Docker: nothing here stops them, except the uninstall.
+PREFIX=/app/gameservermanager
+SHARE=GameServers
+DOCKER_SOCK=/var/run/docker.sock
+# The users (and groups) of the web server and of the games: numbers that belong
+# to nobody, above what useradd and systemd give out. No account to create, and
+# the same owner of the worlds after a reinstall or an update of FygoOS. Not the
+# user FygoOS makes for the package: it may own the shared folder and the folder
+# of the app, where root works.
+WEB_ID=2000005190
+GAME_ID=2000005191
+
+APP_DIR="$(readlink -f -- "${TRIM_APPDEST}")"
+VAR_DIR="$(readlink -f -- "${TRIM_PKGVAR}")"
+APP_SOCK="${APP_DIR}/app.sock"
+BROKER_SOCK="${VAR_DIR}/broker.sock"
+
+# Show a message to the user and abort.
+fail() {
+  echo "$1" >&2
+  echo "$1" > "$TRIM_TEMP_LOGFILE"
+  exit 1
+}
+
+# FygoOS sets this for every script of an upgrade, including the uninstall
+# scripts of the old package.
+upgrading() { [ "${TRIM_APP_STATUS:-}" = UPGRADE ]; }
+
+is_root() { [ "$(id -u)" = 0 ]; }
+
+server_bin() {
+  case "$(uname -m)" in
+    aarch64|arm64) echo "${APP_DIR}/bin/gameservermanager-arm64" ;;
+    x86_64|amd64)  echo "${APP_DIR}/bin/gameservermanager-amd64" ;;
+  esac
+}
+
+log() { echo "$(date '+%Y/%m/%d %H:%M:%S') $*" >> "${VAR_DIR}/scripts.log"; }
+
+# Copy a log to .1 at 1 MB, then empty it. Never rename it: a program that is
+# still writing would follow the renamed file.
+rotate() {
+  [ ! -L "$1" ] || rm -f -- "$1"
+  [ "$(stat -c %s -- "$1" 2>/dev/null || echo 0)" -ge 1048576 ] || return 0
+  [ ! -L "$1.1" ] || rm -f -- "$1.1"
+  cp -f -- "$1" "$1.1" && : > "$1"
+}
+
+# One start, stop or uninstall at a time, until this script ends. The programs
+# are started without this descriptor (9>&-), or they would hold the lock.
+lock() { exec 9>>"${VAR_DIR}/lock" && flock -w 60 9; }
+
+# Print the PIDs of a program: broker or serve. No PID file: the process must
+# run our binary, replaced by an update since ("(deleted)") or not. With
+# "current", only the binary installed now.
+programs() { # verb, [current]
+  local proc exe pid uid args
+  find /proc/[0-9]*/exe -maxdepth 0 -printf '%p %l\n' 2>/dev/null | while read -r proc exe; do
+    [ "${2:-}" = current ] || exe="${exe% (deleted)}"
+    case "$exe" in "${APP_DIR}"/bin/gameservermanager-*' (deleted)') continue ;; "${APP_DIR}"/bin/gameservermanager-*) ;; *) continue ;; esac
+    pid="${proc#/proc/}"; pid="${pid%/exe}"
+    mapfile -d '' -t args 2>/dev/null < "/proc/${pid}/cmdline"
+    [ "${args[1]:-}" = "$1" ] || continue
+    # The web server cannot pass for the broker, nor run as root.
+    uid="$(stat -c %u "/proc/${pid}" 2>/dev/null)" || continue
+    if is_root; then
+      case "$1:$uid" in broker:0) ;; broker:*|serve:0) continue ;; esac
+    fi
+    echo "$pid"
+  done
+}
+
+running() { [ -n "$(programs broker "$@")" ] && [ -n "$(programs serve "$@")" ]; }
+
+# End a program: asked first, killed after 10 s.
+end() { # verb
+  local signal pids
+  for signal in TERM KILL; do
+    for _ in {1..50}; do
+      pids="$(programs "$1")"
+      [ -n "$pids" ] || return 0
+      # Split on purpose: one PID per line. Asked once.
+      # shellcheck disable=SC2086
+      [ -z "$signal" ] || kill "-$signal" $pids 2>/dev/null
+      signal=""
+      sleep 0.2
+    done
+  done
+  return 1
+}
+
+# Stop the app. The game servers keep running.
+end_all() {
+  local status=0
+  end serve || status=1
+  end broker || status=1
+  rm -f -- "$APP_SOCK" "$BROKER_SOCK"
+  return "$status"
+}
+
+# Print the real path of the shared folder; fail without it.
+share_dir() {
+  local d shares=()
+  IFS=: read -ra shares <<< "${TRIM_DATA_SHARE_PATHS:-}"
+  for d in "${shares[@]}" "/var/apps/gameservermanager/shares/${SHARE}" "/var/apps/gameservermanager/share/${SHARE}"; do
+    d="$(readlink -f -- "${d%/}" 2>/dev/null)"
+    case "$d" in */"${SHARE}") [ -d "$d" ] && { echo "$d"; return 0; } ;; esac
+  done
+  return 1
+}
+
+# Write stdin to $1. The scripts run as root: refuse a symbolic link, write a
+# temporary file in the same folder, then rename it over the target.
+safe_write() {
+  local target="$1" tmp
+  [ -L "$target" ] && fail "Cannot write $target: it is a symbolic link."
+  tmp="$(mktemp "$target.XXXXXX")" || fail "Cannot write $target."
+  if cat > "$tmp" && chmod 644 "$tmp" && mv -f "$tmp" "$target"; then
+    return 0
+  fi
+  rm -f "$tmp"
+  fail "Cannot write $target."
+}
+
+# Desktop entry: a FygoOS window for administrators, through the gateway. Same
+# content as package/app/ui/config (compared by tests/integration.sh).
+write_entry() {
+  safe_write "${APP_DIR}/ui/config" <<JSON
+{
+  ".url": {
+    "gameservermanager.main": {
+      "title": "Game Server Manager",
+      "icon": "images/icon_{0}.png",
+      "type": "iframe",
+      "protocol": "",
+      "gatewayPrefix": "${PREFIX}",
+      "gatewaySocket": "app.sock",
+      "url": "${PREFIX}/",
+      "allUsers": false,
+      "control": { "accessPerm": "readonly" }
+    }
+  }
+}
+JSON
+}

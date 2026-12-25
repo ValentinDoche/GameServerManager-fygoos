@@ -1,0 +1,215 @@
+name: Release
+
+# Push a tag v<manifest version> (e.g. v1.2.3-1) to build, test and publish
+# the package. Nothing is released unless every check passes, including the
+# install and the upgrade on a real FygoOS.
+on:
+  push:
+    tags: ["v*"]
+  # Started on a tag by the automatic gateway-fygoos update.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One release at a time.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  TEST_FPK: dist/gameservermanager.fpk
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    outputs:
+      sha256: ${{ steps.build.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # The latest patch of the Go version in go.mod. No cache: the released
+      # binaries are built from the sources only.
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/go.mod
+          check-latest: true
+          cache: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      - name: Tag matches the manifest version
+        run: |
+          version="$(sed -n 's/^version=//p' package/manifest)"
+          [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "Tag $GITHUB_REF_NAME, manifest version $version"; exit 1; }
+
+      - name: Lint
+        run: |
+          if grep -rlI $'\r' package build.sh tests tools; then echo "CRLF line endings found"; exit 1; fi
+          shellcheck -S error package/cmd/* build.sh tests/*.sh
+          go vet tests/fake/main.go
+          for f in package/wizard/* package/config/* package/app/ui/config; do
+            python -I -m json.tool "$f" > /dev/null || { echo "Invalid JSON: $f"; exit 1; }
+          done
+          (cd src && go vet ./... && go test ./...)
+
+      - name: Known vulnerabilities
+        working-directory: src
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
+      - name: Build
+        id: build
+        run: |
+          bash build.sh
+          echo "sha256=$(sha256sum "$TEST_FPK" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      # As a user, the scripts. As root, in a sandbox, the users, the rights, the
+      # deletion and the programs of the package, with the Docker of the runner.
+      - name: Integration test
+        run: |
+          CGO_ENABLED=0 go build -o "$RUNNER_TEMP/fake" tests/fake/main.go
+          bash tests/integration.sh "$TEST_FPK" "$RUNNER_TEMP/fake"
+          sudo GSM_TEST_DOCKER=1 bash tests/integration.sh "$TEST_FPK" "$RUNNER_TEMP/fake"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages
+          path: dist/*.fpk
+          if-no-files-found: error
+
+  # The same package on a real ARM64 machine.
+  test-arm64:
+    needs: test
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/go.mod
+          check-latest: true
+          cache: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages
+          path: dist
+
+      # As a user, the scripts. As root, in a sandbox, the users, the rights, the
+      # deletion and the programs of the package, with the Docker of the runner.
+      - name: Integration test
+        run: |
+          CGO_ENABLED=0 go build -o "$RUNNER_TEMP/fake" tests/fake/main.go
+          bash tests/integration.sh "$TEST_FPK" "$RUNNER_TEMP/fake"
+          sudo GSM_TEST_DOCKER=1 bash tests/integration.sh "$TEST_FPK" "$RUNNER_TEMP/fake"
+
+  # Install, upgrade and open it on a real FygoOS, in a throwaway VM.
+  test-fygoos:
+    needs: test
+    uses: ValentinDoche/ci-fygoos/.github/workflows/fygoos-test.yml@main
+
+  release:
+    needs: [test, test-arm64, test-fygoos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # the release
+      id-token: write # the attestation
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages
+          path: dist
+
+      # The section of this version in CHANGELOG.md, checked by the FygoOS test.
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-notes
+          path: .notes
+
+      # The other jobs of the run could have replaced the artifact.
+      - name: The package is the one built and tested
+        env:
+          SHA256: ${{ needs.test.outputs.sha256 }}
+        run: echo "$SHA256  $TEST_FPK" | sha256sum -c -
+
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: ${{ env.TEST_FPK }}
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          get() { sed -n "s/^$1=//p" package/manifest; }
+          (cd dist && sha256sum -- "${TEST_FPK##*/}" > SHA256SUMS)
+          gh release create "$GITHUB_REF_NAME" "$TEST_FPK" dist/SHA256SUMS \
+            --title "$(get display_name) ${GITHUB_REF_NAME#v}" --notes-file .notes/release-notes.md --verify-tag
+
+  # The README images of this version, taken on FygoOS by the test.
+  screenshots:
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+
+      - uses: actions/checkout@v4
+        with:
+          repository: ValentinDoche/ci-fygoos
+          path: .fygoos
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: fygoos-screens
+          path: .screens
+
+      - name: Update the images of the README
+        run: |
+          python3 .fygoos/tests/vm/readme_images.py .screens/readme "${GITHUB_REF_NAME#v}"
+          git add README.md
+          [ ! -d docs/screenshots ] || git add -A docs/screenshots
+          git diff --cached --quiet && exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -q -m "Screenshots of ${GITHUB_REF_NAME#v}"
+          git push
+
+  failed:
+    needs: [test, test-arm64, test-fygoos, release, screenshots]
+    # A job over its time limit counts as cancelled.
+    if: ${{ failure() || cancelled() }}
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Tell the owner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_RESULT: ${{ needs.release.result }}
+        run: |
+          # Only the screenshots come after the release.
+          if [ "$RELEASE_RESULT" = success ]; then
+            export title="Release $GITHUB_REF_NAME published, screenshots failed"
+          else
+            export title="Release $GITHUB_REF_NAME failed"
+          fi
+          body="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+
+          # The search is approximate, so the title is compared again. If it
+          # fails, a second issue is better than none.
+          issue=$(gh issue list --state open --search "\"$title\" in:title" --json number,title \
+            --jq 'map(select(.title == env.title)) | .[0].number // empty') || issue=""
+          if [ -n "$issue" ]; then
+            gh issue comment "$issue" --body "$body"
+          else
+            gh issue create --title "$title" --assignee "$GITHUB_REPOSITORY_OWNER" --body "$body"
+          fi

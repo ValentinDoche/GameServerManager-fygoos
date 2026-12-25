@@ -1,0 +1,18 @@
+[
+  {
+    "stepTitle": "Uninstall Game Server Manager",
+    "items": [
+      {
+        "type": "radio",
+        "field": "wizard_delete_data",
+        "label": "Game servers and worlds",
+        "helpText": "All servers are stopped first. Worlds and backups are in the GameServers shared folder. Your other files in it are always kept.",
+        "initValue": "false",
+        "options": [
+          { "label": "Keep them", "value": "false" },
+          { "label": "Delete them, with the app settings (cannot be undone)", "value": "true" }
+        ]
+      }
+    ]
+  }
+]
