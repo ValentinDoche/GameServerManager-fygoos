@@ -50,8 +50,9 @@ secure_folders() { # servers folder
       && chown -hR root:root "${APP_DIR}/bin" "${APP_DIR}/ui" && chmod -R go-w "${APP_DIR}/bin" "${APP_DIR}/ui" \
       || fail "Cannot use ${APP_DIR}."
   fi
-  # 711: the web server passes through, to the socket of the broker.
-  chmod 755 "$1" && chmod 711 "$VAR_DIR" && chmod 700 "${VAR_DIR}/broker" "${VAR_DIR}/web" || fail "Cannot use $1 or ${VAR_DIR}."
+  # 711: the web server passes through, to the socket of the broker. The servers
+  # are for root only, as the broker makes this folder: Docker mounts each one.
+  chmod 711 "$VAR_DIR" && chmod 700 "$1" "${VAR_DIR}/broker" "${VAR_DIR}/web" || fail "Cannot use $1 or ${VAR_DIR}."
   check_path "$1"
   check_path "$VAR_DIR"
 }
