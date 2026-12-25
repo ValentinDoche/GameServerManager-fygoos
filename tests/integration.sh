@@ -79,7 +79,7 @@ check "start with a link in place of servers: refused" 1 "$(cmd main start)"
 rm "$SHARE/servers"
 chmod 777 "$SHARE"
 check "start with a shared folder open to all: refused" 1 "$(cmd main start)"
-check "start with a shared folder open to all: message" 1 "$(grep -c "of the folder $SHARE are too open" "$W/err")"
+check "start with a shared folder open to all: message" 1 "$(grep -c "^The folder $SHARE can be changed by others than root (owner .*mode 777.*ls -ldn $SHARE$" "$W/err")"
 check "start with a shared folder open to all: no program" 0 "$(count broker)"
 chmod 755 "$SHARE"
 

@@ -98,7 +98,7 @@ func runBroker(ctx context.Context, args []string) error {
 		return errors.New("must run as root")
 	}
 	for _, path := range []string{*socket, *servers, *state} {
-		if err := broker.Trusted(path, uids, gids); err != nil {
+		if err := broker.Trusted(path); err != nil {
 			return err
 		}
 	}

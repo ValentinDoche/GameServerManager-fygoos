@@ -89,17 +89,18 @@ func (b *Broker) Serve(ctx context.Context, l net.Listener) error {
 	return nil
 }
 
-// Trusted refuses a path that one of the users we do not trust could replace
-// while the broker, or Docker for it, uses it: every folder on the way must
-// belong to somebody else, and be closed to their writing. The last part may not
-// exist yet.
-func Trusted(path string, uids, gids []int) error {
+// Trusted refuses a path that somebody else than root could replace while the
+// broker, or Docker for it, uses it: every folder on the way must belong to root
+// and be closed to the writing of others. A sticky folder, as /tmp, may be open
+// when it is not the last one: there, nobody moves what belongs to root. The last
+// part may not exist yet.
+func Trusted(path string) error {
 	path, err := filepath.Abs(path)
 	if err != nil {
 		return err
 	}
 	if fi, err := os.Lstat(path); err == nil && fi.IsDir() {
-		if err := closed(path, fi, uids, gids); err != nil {
+		if err := closed(path, fi, false); err != nil {
 			return err
 		}
 	} else if err == nil && fi.Mode().Type() == fs.ModeSymlink {
@@ -114,7 +115,7 @@ func Trusted(path string, uids, gids []int) error {
 		if err != nil {
 			return err
 		}
-		if err := closed(dir, fi, uids, gids); err != nil {
+		if err := closed(dir, fi, true); err != nil {
 			return err
 		}
 		if up := filepath.Dir(dir); up != dir {

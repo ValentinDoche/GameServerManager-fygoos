@@ -15,31 +15,39 @@ func asRoot(t *testing.T) {
 	}
 }
 
-func TestAFolderThatAnUntrustedUserCouldReplaceIsRefused(t *testing.T) {
+func TestAFolderThatOthersThanRootCouldReplaceIsRefused(t *testing.T) {
 	asRoot(t)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "servers")
-	ids := []int{64200, 64201}
-	ok(t, Trusted(path, ids, ids)) // not made yet
+	ok(t, Trusted(path)) // not made yet
 	ok(t, os.Mkdir(path, 0o700))
-	ok(t, Trusted(path, ids, ids))
-	for name, change := range map[string]func() error{
-		"owner of the folder": func() error { return os.Chown(path, 64201, 0) },
-		"owner of the parent": func() error { return os.Chown(dir, 64200, 0) },
-		"group of the parent": func() error { ok(t, os.Chown(dir, 0, 64201)); return os.Chmod(dir, 0o770) },
-		"open to all":         func() error { return os.Chmod(dir, 0o777) },
+	ok(t, Trusted(path))
+	for name, c := range map[string]struct {
+		path     string
+		uid, gid int
+		mode     os.FileMode
+	}{
+		"folder of another user":             {path, 1000, 0, 0o700},
+		"parent of another user":             {dir, 990, 0, 0o700},
+		"parent of another user, sticky":     {dir, 990, 0, 0o777 | os.ModeSticky},
+		"parent open to any group":           {dir, 0, 64999, 0o770},
+		"parent open to the group of root":   {dir, 0, 0, 0o770},
+		"parent open to all":                 {dir, 0, 0, 0o707},
+		"last folder open to all but sticky": {path, 0, 0, 0o777 | os.ModeSticky},
 	} {
-		ok(t, change())
-		if Trusted(path, ids, ids) == nil {
-			t.Errorf("%s accepted", name)
+		ok(t, os.Chown(c.path, c.uid, c.gid))
+		ok(t, os.Chmod(c.path, c.mode))
+		if err := Trusted(path); err == nil || !strings.Contains(err.Error(), "the folder "+c.path+" can be changed") {
+			t.Errorf("%s: %v", name, err)
 		}
-		ok(t, os.Chown(path, 0, 0))
-		ok(t, os.Chown(dir, 0, 0))
-		ok(t, os.Chmod(dir, 0o700))
+		ok(t, os.Chown(c.path, 0, 0))
+		ok(t, os.Chmod(c.path, 0o700))
 	}
+	ok(t, os.Chmod(dir, 0o777|os.ModeSticky))
+	ok(t, Trusted(path)) // as in /tmp
 	link := filepath.Join(dir, "link")
 	ok(t, os.Symlink(path, link))
-	if Trusted(link, ids, ids) == nil {
+	if Trusted(link) == nil {
 		t.Error("a link was accepted")
 	}
 }

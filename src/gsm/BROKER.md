@@ -22,10 +22,12 @@ broker does not know who the FygoOS users are: rights are checked by `serve`.
 - The socket is `0600`, owned by the web user, made under a closed umask.
 - Each connection is checked with `SO_PEERCRED`: only the uid of the web user and
   0 pass. The others are closed before a byte is read.
-- The broker does not start if `-servers`, `-state` or the folder of `-socket`, or
-  any folder above them, belongs to the web user or the game user, or can be
-  written by their groups or by everybody (`/tmp`-like sticky folders are fine).
-  POSIX ACLs are **not** looked at: the package must not put any there.
+- The broker does not start unless `-servers`, `-state`, the folder of `-socket`
+  and every folder above them belong to root, with no writing for a group or for
+  others (`/tmp`-like sticky folders are fine above, not as the last one). The
+  message names the folder and its rights. `package/cmd/main` applies the same
+  rule first. A POSIX ACL that lets somebody write shows in the group bits of the
+  mode, so it is refused too.
 - It does not start if the web user and the game user are the same, or if one of
   them is root.
 

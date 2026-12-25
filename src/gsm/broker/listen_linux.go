@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io/fs"
 	"net"
-	"slices"
 	"syscall"
 )
 
@@ -37,18 +36,16 @@ func listenPrivate(path string) (net.Listener, error) {
 	return net.Listen("unix", path)
 }
 
-func closed(path string, fi fs.FileInfo, uids, gids []int) error {
+// closed says why others than root could change what is in a folder. The message
+// is for the owner of the NAS: package/cmd/main gives the same.
+func closed(path string, fi fs.FileInfo, sticky bool) error {
 	st, ok := fi.Sys().(*syscall.Stat_t)
 	if !ok {
 		return fmt.Errorf("%s: owner unknown", path)
 	}
-	mode := fi.Mode()
-	switch {
-	case slices.Contains(uids, int(st.Uid)):
-		return fmt.Errorf("%s belongs to uid %d, which could replace what is in it", path, st.Uid)
-	case mode.Perm()&0o020 != 0 && slices.Contains(gids, int(st.Gid)),
-		mode.Perm()&0o002 != 0 && mode&fs.ModeSticky == 0:
-		return fmt.Errorf("%s (%s) can be written by a user that is not trusted", path, mode)
+	if st.Uid == 0 && (fi.Mode().Perm()&0o022 == 0 || (sticky && fi.Mode()&fs.ModeSticky != 0)) {
+		return nil
 	}
-	return nil
+	return fmt.Errorf("the folder %s can be changed by others than root (owner %d, group %d, mode %o): it must belong to root, and only root may write in it. Check it with: ls -ldn %s",
+		path, st.Uid, st.Gid, fi.Mode().Perm(), path)
 }
