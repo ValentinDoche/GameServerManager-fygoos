@@ -46,7 +46,8 @@ Uninstalling stops every game server and removes its container. FygoOS asks firs
 FygoOS shows the reason. The most common ones:
 
 - *The GameServers shared folder was not found*: it was deleted. Reinstall the app to create it again.
-- *The permissions of the folder … are too open*: any program of the NAS could replace your servers. Let only the owner of this folder write in it.
+- *The folder … can be changed by others than root*: another program of the NAS could replace your servers. Only root may own this folder and write in it.
+- *Cannot give the folder … to root*: at each start, the app gives the GameServers folder itself to root, so that no other program can replace your servers. Your files in it are not changed.
 
 If the app opens but says that Docker is not available, start Docker in FygoOS.
 

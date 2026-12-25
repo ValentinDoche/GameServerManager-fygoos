@@ -69,8 +69,8 @@ Status: first development step (base of V1). Nothing below "Open decisions" is f
 - Secrets (tokens, RCON passwords) never sit in a shared folder visible in Files: `0600` in `TRIM_PKGVAR`, folder `0700`.
 - Admin-only desktop entry (`allUsers:false`, `accessPerm:readonly`) only hides the icon: the gateway socket is 0666, so rights are checked by the server.
 - A package cannot hold symlinks. FygoOS is Debian 12, glibc 2.36.
-- Users: the web server runs as 2000005190 and each game server as a user and group of its own, from 2000005191 to 2000005210 (base + slot kept in the broker's registry, 20 servers at most), numbers that belong to no account; `start` refuses if one is taken. Never the package user (`TRIM_USERNAME`): it may own the shared folder, and the broker refuses a path that the web server or a game could replace. `check_path` in `cmd/main` applies the same rule as `broker.Trusted`: change both together.
-- Rights set at each start: `TRIM_PKGVAR` root 0711, `broker/` root 0700, `web/` 0700 of the web user, `servers/` root 0700 (the folder of each server is made by the broker), the app folder root 1775 with the web group (for `app.sock`), `bin/` and `ui/` root. The shared folder itself is never changed.
+- Users: the web server runs as 2000005190 and each game server as a user and group of its own, from 2000005191 to 2000005210 (base + slot kept in the broker's registry, 20 servers at most), numbers that belong to no account; `start` refuses if one is taken. Never the package user (`TRIM_USERNAME`): FygoOS makes it the owner of the shared folder, and the broker refuses a path that the web server or a game could replace. `check_path` in `cmd/main` applies the same rule as `broker.Trusted`: change both together.
+- Rights set at each start: `TRIM_PKGVAR` root 0711, `broker/` root 0700, `web/` 0700 of the web user, `servers/` root 0700 (the folder of each server is made by the broker), the app folder root 1775 with the web group (for `app.sock`), `bin/` and `ui/` root. The shared folder itself (`take_share`, not what is in it) goes to root 0755 before `check_path`: FygoOS gives it to the package user, 0700, even with `run-as: root`, and may do it again at an update. `scripts.log` has the rights before and after, and what the web user may really do (`may: rwx`): FygoOS lets users in where the mode says no.
 - `start` starts the web server only once it may write to `broker.sock`: the socket exists a moment before its owner is set.
 - `cmd/main stop` and an upgrade never call `cleanup`. The uninstall calls it, and deletes files only after a status 0 (1: something is left, 2: Docker does not answer), never if the program is gone, nor where another folder is mounted.
 - Uninstall never deletes a folder it did not create or a file it does not know. Paths are resolved and must be inside `/vol*/` or `/var/apps/<app>/`. A failure is a message on stderr, exit code 0. What "Delete it" removes for game servers: see "Open decisions", storage.
@@ -127,7 +127,7 @@ Every image in `docs/screenshots/` is taken on FygoOS and renewed by each releas
 
 ## Open decisions
 
-To settle on a real FygoOS before anything else (see `docs/ARCHITECTURE.md`, "Read on the test NAS"): who owns the shared folder of a `run-as: root` package (the broker refuses one that is not root's), and whether users that belong to no account may reach the volume. Until then the package is proven only outside FygoOS.
+To settle on a real FygoOS before anything else (see `docs/ARCHITECTURE.md`, "Read on the test NAS"): whether root 0755 and 0700 really keep the other users out of the shared and private folders (the `ready:` lines of `scripts.log`), and how Docker gets started on a new FygoOS.
 
 Not validated by the owner. Each line: the option taken for now, why, and what a change of mind would cost. Details and sources in `docs/ARCHITECTURE.md`.
 

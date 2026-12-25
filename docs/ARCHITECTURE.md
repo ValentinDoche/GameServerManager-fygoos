@@ -180,16 +180,24 @@ What would change their mind: the OS purging containers at its updates; the offi
 ## Read on the test NAS after the base was written (2026-12-25, read-only)
 
 - **V** A `run-as: root` app still gets a package user: the root apps installed there each have one, with an ACL on their app and data folders.
-- **V** The shared folder of the one root app that has a share belongs to its package user, mode 0700, not to root. Its `resource` file gives that user `rw` on the share; ours declares no `permission`, so the owner of ours is not known.
-- **V** `/vol1` and `/vol1/@appshare` are owned by root with mode 000, and yet an admin account without root lists them: access to the volumes does not follow the plain Unix rights. **S** FygoOS adds its own access rule for its accounts and package users.
-- Consequences, both to settle on a real FygoOS before anything else: the broker refuses a shared folder that is not owned by root, so it may refuse to start; and the web server and the games run under numbers that belong to no account, which that access rule may not let through to the volume.
+- **V** The shared folder of the one root app that has a share belongs to its package user, mode 0700, not to root. Its `resource` file gives that user `rw` on the share.
+- **V** `/vol1` and `/vol1/@appshare` are owned by root with mode 000, and yet an admin account without root lists them: access to the volumes does not follow the plain Unix rights. **R** The developer guide of fnOS says that shared folders use a Windows ACL model, not POSIX ACLs, and that the user of the app is given access.
+
+Measured in the FygoOS 1.2.1010 VM of ci-fygoos (x86-64, ext4, new install, 2026-12-25):
+
+- **V** Our shared folder `/vol1/@appshare/GameServers` belongs to the package user (owner 999, group 991), mode 0700, although the package is `run-as: root` and declares no `permission`. The start was refused for that; it now gives the folder itself to root, 0755, each time.
+- **V** `/vol1` and `/vol1/@appshare` are root, mode 0. `/vol1/@appdata/gameservermanager` is root 0770, `/vol1/@appcenter/gameservermanager` root 0775.
+- **V** The user 2000005190, without an account, group or capability, enters all of them, the 0700 folder of the package user included. The volume does not keep the web server out. Not measured yet for the users of the games.
+- So the mode does not tell the whole truth: a user entered where it says no. Whether such a user can also read or write a folder that is root 0700 or 0755 there is not known, and the split between the web server and the broker rests on it. `scripts.log` now says it at each start (`ready:` lines).
+- **V** There is no `/var/run/docker.sock` on this new install, although the Docker icon is on the desktop. On the test NAS (1.2.1202) Docker runs. **S** Docker has to be set up once in its own window (where to store its data) before it runs.
+- **R** The manifest has `install_dep_apps` (other apps, installed and started first), documented for runtimes and databases, not for Docker. `docker-project` (a compose folder in `config/resource`) is run by the App Center; the example of the guide declares no dependency for it. **S** `install_dep_apps=docker`: seen in one third-party package, not tested.
 
 ## To verify before V1 (needs a FygoOS VM or the owner's test NAS)
 
 1. Dropping privileges at launch under `run-as: root`, and the broker's socket rights.
 2. Servers kept through a real app upgrade, and through an OS update that replaces Docker.
 3. The OS overwriting `X-Trim-*` headers sent by a browser.
-4. Ownership of the shared folder against the container's uid, on btrfs and ext4.
+4. What the users of the games and of the web server may do in the shared and private folders, on btrfs and ext4.
 5. Reaching the LAN from a container, and how to block it.
 6. `join-groups: ["docker"]`, only to know whether a rootless-package variant exists at all.
 

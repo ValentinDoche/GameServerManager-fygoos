@@ -31,6 +31,26 @@ check_path() { # real path
   done
 }
 
+rights() { stat -c 'owner %u, group %g, mode %a' -- "$1"; }
+
+# FygoOS gives the shared folder to the user of the package, even when the app
+# runs as root, and may do it again at an update. Who owns it can replace the
+# folder of the servers: at each start it goes to root, itself only, never what
+# is in it.
+take_share() { # real path
+  local before error
+  [ ! -L "$1" ] && [ -d "$1" ] || fail "Cannot use $1: it must be a folder, not a link."
+  before="$(rights "$1")"
+  [ "$before" != "owner 0, group 0, mode 755" ] || return 0
+  # Nobody may put a link in its place meanwhile.
+  check_path "$(dirname -- "$1")"
+  # Five digits: with three, chmod leaves the setgid bit of a folder.
+  error="$( { chown -h 0:0 -- "$1" && chmod 00755 -- "$1"; } 2>&1)"
+  log "start: $1 given to root: before, ${before}; after, $(rights "$1")"
+  [ "$(rights "$1")" = "owner 0, group 0, mode 755" ] \
+    || fail "Cannot give the folder $1 to root ($(rights "$1")): Game Server Manager does not start. ${error}"
+}
+
 # The web server must not be able to replace anything that root runs or reads.
 # Only its own folder and app.sock are its own.
 secure_folders() { # servers folder
@@ -79,13 +99,21 @@ docker_answers() {
   [ "$(curl -s -m 5 --unix-socket "$DOCKER_SOCK" http://docker/_ping 2>/dev/null)" = OK ]
 }
 
+# For scripts.log: the rights of a folder, and what the user of the web server
+# may really do there. FygoOS has access rules that the mode does not show.
+log_rights() { # when, real path
+  local may
+  # shellcheck disable=SC2016
+  may="$("${AS_WEB[@]}" bash -c 'for o in r w x; do if test "-$o" "$1"; then printf %s "$o"; else printf -- -; fi; done' _ "$2" 2>/dev/null)"
+  log "$1: $2: $(rights "$2"), user ${WEB_ID} may: ${may:-unknown}"
+}
+
 # For scripts.log: what FygoOS gives us, before this start changes any right.
 report() { # shared folder, or nothing
-  local path enters
+  local path
   log "start: as user $(id -u), shared folder: ${1:-not found, FygoOS says \"${TRIM_DATA_SHARE_PATHS:-}\"}"
   { parents "$1"; parents "$VAR_DIR"; parents "$APP_DIR"; } | sort -u | while IFS= read -r path; do
-    enters=yes; "${AS_WEB[@]}" test -x "$path" 2>/dev/null || enters=no
-    log "start: $(stat -c '%n: owner %u, group %g, mode %a' -- "$path"), user ${WEB_ID} enters: ${enters}"
+    log_rights start "$path"
   done
   if docker_answers; then
     log "start: Docker answers"
@@ -136,7 +164,9 @@ start() {
   end_all || fail "The last Game Server Manager is still running. Restart the NAS."
 
   check_users
+  ! is_root || take_share "$share"
   secure_folders "$servers"
+  for path in "$share" "$servers" "$VAR_DIR" "${VAR_DIR}/broker" "${APP_DIR}/bin"; do log_rights ready "$path"; done
   rotate "${VAR_DIR}/broker.log"
   rotate "${VAR_DIR}/server.log"
   for path in "$bin" "${VAR_DIR}/web"; do

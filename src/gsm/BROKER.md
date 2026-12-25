@@ -26,8 +26,10 @@ broker does not know who the FygoOS users are: rights are checked by `serve`.
   and every folder above them belong to root, with no writing for a group or for
   others (`/tmp`-like sticky folders are fine above, not as the last one). The
   message names the folder and its rights. `package/cmd/main` applies the same
-  rule first. A POSIX ACL that lets somebody write shows in the group bits of the
-  mode, so it is refused too.
+  rule first, after it gave the shared folder itself to root (0755): FygoOS makes
+  the user of the package its owner. A POSIX ACL that lets somebody write shows in
+  the group bits of the mode, so it is refused too. An access rule of FygoOS that
+  the mode does not show is not seen by this check: to be measured.
 - The games take 20 users and groups, from `-game-uid` and `-game-gid` on. The
   broker does not start if the web user is one of them, or if one is root.
 

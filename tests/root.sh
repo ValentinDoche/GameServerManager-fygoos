@@ -34,14 +34,14 @@ HOME_DIR=/var/apps/gameservermanager CMD=/var/apps/gameservermanager/cmd
 WEB=2000005190 GAME=2000005191 PACKAGE=990
 
 # As FygoOS lays an app out, in the worst case: the user of the package owns
-# everything but the shared folder, which must be for root only.
+# everything, the shared folder too (measured on FygoOS 1.2.1010).
 lay_out() {
   mkdir -p "$OUT" "$APP" "$VAR" "$SHARE" "$HOME_DIR/shares"
   [ -d "$CMD" ] || cp -r /test/pkg/cmd "$CMD"
   ln -sfn "$APP" "$HOME_DIR/target"; ln -sfn "$VAR" "$HOME_DIR/var"; ln -sfn "$SHARE" "$HOME_DIR/shares/GameServers"
   unpack /test/pkg "$APP"
   chown -R $PACKAGE:$PACKAGE "$APP" "$VAR" "$SHARE"
-  chown root:root "$SHARE"; chmod 700 "$SHARE"
+  chmod 700 "$SHARE"
 }
 as_web() { setpriv --reuid=$WEB --regid=$WEB --clear-groups "$@"; }
 line() { grep "^$1 " "$APP/fake/calls" | tail -n 1; }
@@ -60,7 +60,9 @@ check "web server: its own number, no group, no capability" 1 "$(line serve | gr
 check "broker is told both users" "$WEB $WEB $GAME $GAME" "$(arg broker web-uid) $(arg broker web-gid) $(arg broker game-uid) $(arg broker game-gid)"
 check "folders of the broker belong to root" "0:0 700 0:0 711 0:0 700" "$(stat -c '%u:%g %a' "$SHARE/servers" "$VAR" "$VAR/broker" | xargs)"
 check "folder of the web server is its own" "$WEB:$WEB 700" "$(stat -c '%u:%g %a' "$VAR/web")"
-check "shared folder: owner and rights left as they were" "0:0 700" "$(stat -c '%u:%g %a' "$SHARE")"
+check "shared folder of the package user: given to root" "0:0 755" "$(stat -c '%u:%g %a' "$SHARE")"
+check "shared folder: before and after in the log" 1 "$(logged "start: $SHARE given to root: before, owner $PACKAGE, group $PACKAGE, mode 700; after, owner 0, group 0, mode 755$")"
+check "log: what the web server may do" "1 1 1" "$(logged "^.* ready: $SHARE: .* may: r-x$") $(logged "^.* ready: $SHARE/servers: .* may: ---$") $(logged "^.* ready: $VAR/broker: .* may: ---$")"
 check "web server cannot read the broker's folder" no "$(yes as_web ls "$VAR/broker")"
 check "web server cannot replace the broker's folder" no "$(yes as_web mv "$VAR/broker" "$VAR/broker2")"
 check "web server cannot change the program" no "$(yes as_web sh -c "echo x >> $APP/bin/$BIN")"
@@ -98,6 +100,7 @@ echo "someone:x:$((GAME + 20)):$((GAME + 20))::/:/bin/sh" >> /etc/passwd
 check "number after the last one taken: start" 0 "$(cmd main start)"
 check "number after the last one taken: stop" 0 "$(cmd main stop)"
 sed -i /someone/d /etc/passwd
+broker_alone() { timeout 10 /test/real broker -socket "$VAR/x.sock" -docker /none -servers "$SHARE/servers" -state "$VAR/broker" -web-uid $WEB -web-gid $WEB -game-uid $GAME -game-gid $GAME 2>&1; }
 # Each folder on the path is for root only: its owner, group, mode, and the text.
 # The mode is the last one set: chown takes the sticky bit away.
 open_to() { # name, folder, owner:group, mode
@@ -105,14 +108,31 @@ open_to() { # name, folder, owner:group, mode
   chown "$3" "$2" && chmod "$4" "$2"
   refused "$1" "^The folder $2 can be changed by others than root (owner ${3%:*}, group ${3#*:}, mode $4).*ls -ldn $2$"
   # A broker started without the script says the same.
-  check "$1: broker" 1 "$(timeout 10 "/test/real" broker -socket "$VAR/x.sock" -docker /none -servers "$SHARE/servers" -state "$VAR/broker" -web-uid $WEB -web-gid $WEB -game-uid $GAME -game-gid $GAME 2>&1 | grep -c "the folder $2 can be changed by others than root")"
+  check "$1: broker" 1 "$(broker_alone | grep -c "the folder $2 can be changed by others than root")"
   chown "${was% *}" "$2" && chmod "${was#* }" "$2"
 }
 tar -xzOf /test/pkg/app.tgz "$(tar -tzf /test/pkg/app.tgz | grep "bin/$BIN$")" > /test/real && chmod 755 /test/real
-open_to "shared folder of the package" "$SHARE" $PACKAGE:$PACKAGE 700
-open_to "shared folder of the web server" "$SHARE" $WEB:$WEB 700
-open_to "shared folder writable by any group" "$SHARE" 0:64999 770
-open_to "shared folder open to all" "$SHARE" 0:0 777
+# The shared folder itself is given to root, not what is in it. The broker alone
+# still refuses it.
+taken() { # name, owner:group, mode
+  chown "$2" "$SHARE" && chmod "$3" "$SHARE"
+  check "$1: broker" 1 "$(broker_alone | grep -c "the folder $SHARE can be changed by others than root")"
+  r="$(cmd main start)"; check "$1: start" 0 "$r"; [ "$r" = 0 ] || dump
+  check "$1: given to root" "0:0 755" "$(stat -c '%u:%g %a' "$SHARE")"
+  check "$1: stop" 0 "$(cmd main stop)"
+}
+echo mine > "$SHARE/personal.txt"; chown 1000:1000 "$SHARE/personal.txt"
+taken "shared folder of the package" $PACKAGE:$PACKAGE 700
+taken "shared folder of the web server" $WEB:$WEB 700
+taken "shared folder writable by any group" 0:64999 2770
+taken "shared folder open to all" 0:0 777
+check "shared folder: files in it keep their owner" 1000:1000 "$(stat -c %u:%g "$SHARE/personal.txt")"
+chown $PACKAGE:$PACKAGE "$SHARE"; mount --bind "$SHARE" "$SHARE" && mount -o remount,bind,ro "$SHARE"
+refused "shared folder that cannot be given to root" "^Cannot give the folder $SHARE to root (owner $PACKAGE,.*Read-only"
+umount "$SHARE"
+chmod 1777 "$(dirname "$SHARE")"
+refused "shared folder of the package in a folder open to all" "^The folder $(dirname "$SHARE") can be changed by others"
+chmod 755 "$(dirname "$SHARE")"; chown 0:0 "$SHARE"; chmod 755 "$SHARE"
 open_to "folder above of another user" "$(dirname "$SHARE")" 1000:0 755
 open_to "folder above, sticky, of another user" "$(dirname "$SHARE")" 1000:0 1777
 chmod 1777 "$(dirname "$SHARE")"
@@ -123,7 +143,7 @@ chmod 755 "$(dirname "$SHARE")"
 check "stop before the closed volume" 0 "$(cmd main stop)"
 chmod 700 /vol1
 refused "volume closed to the web server" "^User number $WEB, .*may not enter /vol1:"
-check "volume closed to the web server: rights in the log" 1 "$(tail -n 20 "$VAR/scripts.log" | grep -c "start: /vol1: owner 0, group 0, mode 700, user $WEB enters: no")"
+check "volume closed to the web server: rights in the log" 1 "$(tail -n 20 "$VAR/scripts.log" | grep -c "start: /vol1: owner 0, group 0, mode 700, user $WEB may: ---")"
 chmod 755 /vol1
 
 # The socket is there a moment before the web server may use it.
@@ -139,7 +159,9 @@ echo mine > "$SHARE/personal.txt"; echo mine > /vol1/other/file
 chown -hR $GAME:$GAME "$SHARE/servers/a1"
 cleanups="$(calls cleanup)"
 cp -r /test/pkg /test/new
+chown $PACKAGE:$PACKAGE "$SHARE"; chmod 700 "$SHARE" # as FygoOS may do
 upgrade /test/new
+check "upgrade: shared folder given to root again" "0:0 755" "$(stat -c '%u:%g %a' "$SHARE")"
 check "upgrade: worlds kept, same owner" "world $GAME" "$(cat "$SHARE/servers/a1/world/level.dat") $(stat -c %u "$SHARE/servers/a1/world/level.dat")"
 check "upgrade: settings kept" yes "$(yes [ -f "$VAR/broker/state.json" ])"
 check "upgrade: no game server stopped" "$cleanups" "$(calls cleanup)"
@@ -197,6 +219,7 @@ fi
 r="$(cmd main start)"; check "package: start" 0 "$r"; [ "$r" = 0 ] || dump
 check "package: status" 0 "$(cmd main status)"
 check "package: window answers" "[23]..|403" "$(code)"
+[ -n "$container" ] || check "package, no Docker: the window says so" 1 "$(curl -s -m 10 -H 'X-Trim-Isadmin: true' --unix-socket "$APP/app.sock" http://x/app/gameservermanager/api/runtime | grep -c '"reachable":false.*"canRead":true.*Docker is not reachable')"
 check "package: users" "0 $WEB" "$(stat -c %u "/proc/$(pids broker)") $(stat -c %u "/proc/$(pids serve)")"
 check "package: web server refuses root" "[1-9]|1[01].|12[0-3]" "$(timeout 10 "$APP/bin/$BIN" serve -socket /tmp/r.sock -broker "$VAR/broker.sock" -state /tmp -prefix /x >/dev/null 2>&1; echo $?)"
 export TRIM_APP_STATUS=UPGRADE
