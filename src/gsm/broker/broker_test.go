@@ -53,8 +53,8 @@ func TestAServerIsInstalledStartedStoppedAndDeleted(t *testing.T) {
 }
 
 func TestAnExitNobodyAskedForIsACrashAlsoWhenTheBrokerWasNotThere(t *testing.T) {
-	f, opt := newFake(), Options{}
-	opt = options(t.TempDir(), f, &fakeMeter{})
+	f := newFake()
+	opt := options(t.TempDir(), f, &fakeMeter{})
 	b, stop := startBroker(t, opt)
 	id := running(t, b, 3979)
 	stop()
@@ -444,6 +444,55 @@ func TestAFolderReplacedOnTheWayIsNeverMounted(t *testing.T) {
 		}
 		if f.left() != 0 {
 			t.Errorf("%s: a container was left", when)
+		}
+	}
+}
+
+func TestEachServerHasAUserOfItsOwnThatIsKeptUntilItsFolderIsGone(t *testing.T) {
+	f := newFake()
+	opt := options(t.TempDir(), f, &fakeMeter{})
+	b, stop := startBroker(t, opt)
+	ids := []string{installed(t, b, 3979), installed(t, b, 3980), installed(t, b, 3981)}
+	users := func() (list []int) {
+		for _, id := range ids {
+			ok(t, b.Start(t.Context(), id))
+			c := f.containers[f.game(t, id).ID].spec
+			if c.UID != c.GID {
+				t.Errorf("%d:%d", c.UID, c.GID)
+			}
+			list = append(list, c.UID)
+			ok(t, b.Kill(t.Context(), id))
+			waitPhase(t, b, id, wire.Stopped)
+		}
+		return list
+	}
+	if u := users(); !slices.Equal(u, []int{64200, 64201, 64202}) {
+		t.Errorf("users %v", u)
+	}
+	ok(t, b.Remove(t.Context(), ids[1]))
+	ids[1] = installed(t, b, 3982) // the folder of the one before is still there
+	stop()
+	b, stop = startBroker(t, opt)
+	if u := users(); !slices.Equal(u, []int{64200, 64203, 64202}) {
+		t.Errorf("users %v after a removal and a new run", u)
+	}
+	ok(t, b.Remove(t.Context(), ids[0]))
+	ok(t, b.DeleteFiles(t.Context(), ids[0]))
+	ids[0] = installed(t, b, 3983)
+	if u := users(); !slices.Equal(u, []int{64200, 64203, 64202}) {
+		t.Errorf("users %v after a deletion", u)
+	}
+	stop()
+	data, err := os.ReadFile(b.registry)
+	ok(t, err)
+	for _, bad := range []string{`"slot": 20`, `"slot": -1`, `"slot": 2`} {
+		text := strings.Replace(string(data), `"slot": 0`, bad, 1)
+		if text == string(data) {
+			t.Fatalf("no slot in %s", data)
+		}
+		ok(t, os.WriteFile(b.registry, []byte(text), 0o600))
+		if _, err := New(opt); err == nil || !strings.Contains(err.Error(), "slot") {
+			t.Errorf("%s: %v", bad, err)
 		}
 	}
 }

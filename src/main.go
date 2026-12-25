@@ -77,8 +77,8 @@ func runBroker(ctx context.Context, args []string) error {
 	state := f.String("state", "", "private folder of the registry")
 	webUID := f.Int("web-uid", 0, "UID of the web server")
 	webGID := f.Int("web-gid", 0, "GID of the web server")
-	gameUID := f.Int("game-uid", 0, "UID of the game servers")
-	gameGID := f.Int("game-gid", 0, "GID of the game servers")
+	gameUID := f.Int("game-uid", 0, "first of the UIDs of the game servers, one for each")
+	gameGID := f.Int("game-gid", 0, "first of the GIDs of the game servers, one for each")
 	if err := parse(f, args); err != nil {
 		return err
 	}
@@ -91,8 +91,8 @@ func runBroker(ctx context.Context, args []string) error {
 			return errors.New("-web-uid, -web-gid, -game-uid and -game-gid are required, and not 0")
 		}
 	}
-	if *webUID == *gameUID || *webGID == *gameGID {
-		return errors.New("the web server and the games need different users and groups")
+	if in(*webUID, *gameUID) || in(*webGID, *gameGID) {
+		return fmt.Errorf("the web server and the games need different users and groups: the games take %d, from -game-uid and -game-gid", broker.MaxServers)
 	}
 	if os.Geteuid() != 0 {
 		return errors.New("must run as root")
@@ -121,6 +121,9 @@ func runBroker(ctx context.Context, args []string) error {
 	b.Close() // the game servers keep running
 	return err
 }
+
+// in says if an id is one of those of the games.
+func in(id, first int) bool { return id >= first && id < first+broker.MaxServers }
 
 func runServe(ctx context.Context, args []string) error {
 	f := flag.NewFlagSet("serve", flag.ExitOnError)

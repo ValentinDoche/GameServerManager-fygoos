@@ -14,12 +14,11 @@ import (
 // reached from the parent folder opened once at the start: nothing that changes
 // on the disk later can lead out of it.
 type Folders struct {
-	path     string // absolute, without symlinks
-	root     *os.Root
-	uid, gid int // of the games
+	path string // absolute, without symlinks
+	root *os.Root
 }
 
-func openFolders(dir string, uid, gid int) (*Folders, error) {
+func openFolders(dir string) (*Folders, error) {
 	dir, err := makeReal(dir)
 	if err != nil {
 		return nil, err
@@ -28,7 +27,7 @@ func openFolders(dir string, uid, gid int) (*Folders, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Folders{dir, root, uid, gid}, nil
+	return &Folders{dir, root}, nil
 }
 
 // makeReal makes a folder if needed, for its owner only, in a folder that must
@@ -92,8 +91,29 @@ func (f *Folders) open(id string) (*os.Root, error) {
 	return f.root.OpenRoot(id)
 }
 
-// Make makes the folder of a new server and gives it to the games.
-func (f *Folders) Make(id string) error {
+// owners returns the users that own a folder in the servers folder, also one that
+// is not in the registry.
+func (f *Folders) owners() (map[int]bool, error) {
+	dir, err := f.root.Open(".")
+	if err != nil {
+		return nil, err
+	}
+	defer dir.Close()
+	list, err := dir.Readdir(-1)
+	if err != nil {
+		return nil, err
+	}
+	uids := map[int]bool{}
+	for _, fi := range list {
+		if uid, ok := ownerOf(fi); ok {
+			uids[uid] = true
+		}
+	}
+	return uids, nil
+}
+
+// Make makes the folder of a new server, for its own user only.
+func (f *Folders) Make(id string, uid, gid int) error {
 	if !wire.ValidID(id) {
 		return fmt.Errorf("bad id %q", id)
 	}
@@ -103,7 +123,7 @@ func (f *Folders) Make(id string) error {
 	if os.Geteuid() != 0 {
 		return nil // tests
 	}
-	return f.root.Lchown(id, f.uid, f.gid)
+	return f.root.Lchown(id, uid, gid)
 }
 
 // Remove deletes the folder of a server, whatever the game left in it.

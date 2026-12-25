@@ -17,6 +17,14 @@ func diskFree(dir string) (mb int64, ok bool) {
 	return int64(st.Bavail) * int64(st.Bsize) >> 20, true
 }
 
+// ownerOf returns the user a file belongs to.
+func ownerOf(fi fs.FileInfo) (uid int, ok bool) {
+	if st, is := fi.Sys().(*syscall.Stat_t); is {
+		return int(st.Uid), true
+	}
+	return 0, false
+}
+
 // allocated is what a file takes on the disk: a sparse file takes little, many
 // tiny ones take a block each.
 func allocated(fi fs.FileInfo) int64 {

@@ -28,8 +28,8 @@ broker does not know who the FygoOS users are: rights are checked by `serve`.
   message names the folder and its rights. `package/cmd/main` applies the same
   rule first. A POSIX ACL that lets somebody write shows in the group bits of the
   mode, so it is refused too.
-- It does not start if the web user and the game user are the same, or if one of
-  them is root.
+- The games take 20 users and groups, from `-game-uid` and `-game-gid` on. The
+  broker does not start if the web user is one of them, or if one is root.
 
 ## Verbs
 
@@ -81,9 +81,15 @@ At most 128 requests at a time, 64 of them for logs.
   Docker, asked again at the end, has none left; 1 when something is left, named on
   stderr; 2 when Docker does not answer. Files may only be deleted after a 0.
 
+- Each server has a user and a group of its own: the first one plus its slot (0 to
+  19), kept in the registry. A slot is not given again while a server has it, or
+  while its user owns a folder in `-servers`, even one the registry forgot. The
+  folder of a server is `0700` to its user, so a program that a game leaves behind
+  with the setuid bit opens nothing of the other servers.
+
 ## What every container gets
 
-User = the game user (never root, never the web user), all capabilities dropped,
+User = the one of this server (never root, never the web user), all capabilities dropped,
 `no-new-privileges`, the seccomp profile of Docker, read-only root, `/tmp` of 64
 MB without exec, one mount (the folder of the server on `/data`), CPU, memory (no
 swap) and 256 processes at most, bounded logs, no restart by Docker, ports of 1024

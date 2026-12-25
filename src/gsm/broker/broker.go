@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
+	"math"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -24,7 +25,9 @@ const (
 	installTimeout = 30 * time.Minute
 	killGrace      = 10 * time.Second // between SIGTERM and SIGKILL
 	overGrace      = 5 * time.Second  // for a server over its storage limit, then SIGKILL
-	maxServers     = 20               // each has a network, and Docker has about 30 by default
+	// MaxServers is how many servers there may be: each has a network, and Docker
+	// has about 30 by default. It is also how many users the games need.
+	MaxServers = 20
 	// commandGap is the time between two lines sent to a game. OpenTTD reads its
 	// input through a buffer but waits on the pipe: a line that comes together
 	// with another stays in the buffer until the next one.
@@ -33,7 +36,8 @@ const (
 
 // Record is what the registry keeps of a server.
 type Record struct {
-	ID string `json:"id"`
+	ID   string `json:"id"`
+	Slot int    `json:"slot"` // 0 to MaxServers-1: its user is GameUID+Slot
 	wire.Install
 	Created   time.Time `json:"created"`
 	Installed bool      `json:"installed"`
@@ -60,8 +64,8 @@ type server struct {
 type Options struct {
 	Servers  string // folder of the servers
 	State    string // folder of the registry
-	GameUID  int
-	GameGID  int
+	GameUID  int    // the first of MaxServers users, one for each server
+	GameGID  int    // the same for the groups
 	Engine   Engine
 	Games    []*Template                             // nil: those of the app
 	Meter    func(*Folders) Meter                    // nil: Watch
@@ -87,7 +91,7 @@ type Broker struct {
 }
 
 func New(opt Options) (*Broker, error) {
-	if opt.GameUID <= 0 || opt.GameGID <= 0 {
+	if last := math.MaxInt32 - MaxServers; opt.GameUID <= 0 || opt.GameGID <= 0 || opt.GameUID > last || opt.GameGID > last {
 		return nil, fmt.Errorf("refused: game servers as %d:%d", opt.GameUID, opt.GameGID)
 	}
 	if opt.Games == nil {
@@ -117,16 +121,21 @@ func New(opt Options) (*Broker, error) {
 	if err := jsonfile.Load(b.registry, &records); err != nil {
 		return nil, err
 	}
+	slots := map[int]bool{}
 	for _, r := range records {
 		if !wire.ValidID(r.ID) || b.servers[r.ID] != nil {
 			return nil, fmt.Errorf("%s: bad id %q", b.registry, r.ID)
 		}
+		if r.Slot < 0 || r.Slot >= MaxServers || slots[r.Slot] {
+			return nil, fmt.Errorf("%s: server %s: slot %d is out of range or used twice", b.registry, r.ID, r.Slot)
+		}
+		slots[r.Slot] = true
 		if !r.Installed && r.Failed == "" {
 			r.Failed = wire.CodeInterrupted
 		}
 		b.servers[r.ID] = newServer(r)
 	}
-	if b.folders, err = openFolders(opt.Servers, opt.GameUID, opt.GameGID); err != nil {
+	if b.folders, err = openFolders(opt.Servers); err != nil {
 		return nil, err
 	}
 	b.meter = opt.Meter(b.folders)
@@ -299,14 +308,18 @@ func (b *Broker) Install(ctx context.Context, id string, q wire.Install) error {
 	if err := b.room(t, q, host); err != nil {
 		return err
 	}
-	s := newServer(Record{ID: id, Install: q, Created: time.Now().UTC()})
+	slot, err := b.freeSlot()
+	if err != nil {
+		return err
+	}
+	s := newServer(Record{ID: id, Slot: slot, Install: q, Created: time.Now().UTC()})
 	s.busy, s.progress.Step, s.installed = wire.Installing, "pull", make(chan struct{})
 	b.servers[id] = s
 	if err := b.save(); err != nil {
 		delete(b.servers, id)
 		return err
 	}
-	if err := errors.Join(b.folders.Make(id), b.meter.Limit(id, q.DiskMB)); err != nil {
+	if err := errors.Join(b.folders.Make(id, b.opt.GameUID+slot, b.opt.GameGID+slot), b.meter.Limit(id, q.DiskMB)); err != nil {
 		delete(b.servers, id)
 		b.saveOrLog()
 		return err
@@ -321,10 +334,30 @@ func (b *Broker) Install(ctx context.Context, id string, q wire.Install) error {
 	return nil
 }
 
+// freeSlot chooses the user of a new server: one that no other server has, and
+// that owns no folder either, even one the registry forgot. It must be called with
+// the lock.
+func (b *Broker) freeSlot() (int, error) {
+	owners, err := b.folders.owners()
+	if err != nil {
+		return 0, err
+	}
+	for slot := range MaxServers {
+		used := owners[b.opt.GameUID+slot]
+		for _, s := range b.servers {
+			used = used || s.Slot == slot
+		}
+		if !used {
+			return slot, nil
+		}
+	}
+	return 0, wire.Failf(wire.CodeTooMany, "all the users have a folder in %s", b.folders.path)
+}
+
 // room compares what is promised to all the servers with the NAS. It must be
 // called with the lock.
 func (b *Broker) room(t *Template, q wire.Install, host wire.Runtime) error {
-	if len(b.servers) >= maxServers {
+	if len(b.servers) >= MaxServers {
 		return wire.Fail(wire.CodeTooMany, nil)
 	}
 	cpus, memory, disk := q.CPUs, q.MemoryMB, q.DiskMB
@@ -389,7 +422,7 @@ func (b *Broker) runInstall(ctx context.Context, s *server, t *Template, image s
 	b.mu.Lock()
 	s.progress = wire.Progress{Step: "install"}
 	b.mu.Unlock()
-	id, err := b.launch(ctx, Spec{Name: "gsm.install." + s.ID, Server: s.ID, Template: t.ID, Role: roleInstall, Image: image,
+	id, err := b.launch(ctx, s, Spec{Name: "gsm.install." + s.ID, Server: s.ID, Template: t.ID, Role: roleInstall, Image: image,
 		Script: strings.Join(t.Install.Script, "\n"), MemoryMB: t.Install.MemoryMB, CPUs: s.CPUs})
 	if err != nil {
 		return wire.Fail(wire.CodeInstall, err)
@@ -428,14 +461,14 @@ func (b *Broker) pull(ctx context.Context, s *server, image string) error {
 
 // launch fills what is the same for every container of a server, makes it and
 // starts it.
-func (b *Broker) launch(ctx context.Context, c Spec) (id string, err error) {
+func (b *Broker) launch(ctx context.Context, s *server, c Spec) (id string, err error) {
 	if c.Folder, err = b.folders.Path(c.Server); err != nil {
 		return "", err
 	}
 	if c.Network, err = b.opt.Engine.Network(ctx, c.Server); err != nil {
 		return "", fmt.Errorf("network: %w", err)
 	}
-	c.UID, c.GID = b.opt.GameUID, b.opt.GameGID
+	c.UID, c.GID = b.opt.GameUID+s.Slot, b.opt.GameGID+s.Slot
 	if id, err = b.opt.Engine.Create(ctx, c); err != nil {
 		return "", err
 	}
@@ -507,7 +540,7 @@ func (b *Broker) Start(_ context.Context, id string) error {
 	if err := b.change(s, func(r *Record) { r.Wanted, r.DiskFull = true, false }); err != nil {
 		return wire.Fail(wire.CodeStart, err)
 	}
-	if _, err = b.launch(ctx, Spec{Name: "gsm." + id, Server: id, Template: t.ID, Role: roleGame, Image: t.Images[host.Arch],
+	if _, err = b.launch(ctx, s, Spec{Name: "gsm." + id, Server: id, Template: t.ID, Role: roleGame, Image: t.Images[host.Arch],
 		Script: t.startScript(), Env: env, MemoryMB: s.MemoryMB, CPUs: s.CPUs, Ports: ports}); err != nil {
 		code := wire.CodeStart
 		if errors.Is(err, errPortInUse) {

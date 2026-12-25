@@ -3,12 +3,11 @@
 umask 077
 
 check_users() {
-  local id
-  for id in "$WEB_ID" "$GAME_ID"; do
-    if getent passwd "$id" >/dev/null || getent group "$id" >/dev/null; then
-      fail "User or group number $id, reserved for Game Server Manager, is already used on this NAS."
-    fi
-  done
+  local id ids
+  mapfile -t ids < <(echo "$WEB_ID"; seq "$GAME_ID" $((GAME_ID + GAME_IDS - 1)))
+  # One call for all: getent may ask a directory on the network.
+  id="$( (getent passwd "${ids[@]}"; getent group "${ids[@]}") | head -n 1 | cut -d: -f3)"
+  [ -z "$id" ] || fail "User or group number $id, reserved for Game Server Manager, is already used on this NAS."
 }
 
 # The rule of broker.Trusted (src/gsm/broker/listen.go): each folder on the path

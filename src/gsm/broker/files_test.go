@@ -14,10 +14,10 @@ import (
 
 func testFolders(t *testing.T) (*Folders, string) {
 	t.Helper()
-	f, err := openFolders(filepath.Join(t.TempDir(), "servers"), 64200, 64200)
+	f, err := openFolders(filepath.Join(t.TempDir(), "servers"))
 	ok(t, err)
 	t.Cleanup(func() { f.root.Close() })
-	ok(t, f.Make(testID))
+	ok(t, f.Make(testID, 64200, 64200))
 	return f, filepath.Join(f.path, testID)
 }
 
@@ -27,11 +27,11 @@ func TestOnlyOurIDsNameAFolder(t *testing.T) {
 		if _, err := f.Path(id); err == nil {
 			t.Errorf("%q accepted", id)
 		}
-		if f.Remove(id) == nil || f.Make(id) == nil {
+		if f.Remove(id) == nil || f.Make(id, 64200, 64200) == nil {
 			t.Errorf("%q changed", id)
 		}
 	}
-	if f.Make(testID) == nil {
+	if f.Make(testID, 64200, 64200) == nil {
 		t.Error("made twice")
 	}
 }

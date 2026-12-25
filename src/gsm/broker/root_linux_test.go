@@ -92,3 +92,17 @@ func TestAFolderBelongsToTheGamesAndGoesWhateverTheyLeft(t *testing.T) {
 		t.Error("still there")
 	}
 }
+
+func TestTheUserOfAForgottenFolderIsNotGivenAgain(t *testing.T) {
+	asRoot(t)
+	dir := t.TempDir()
+	b, _ := startBroker(t, options(dir, newFake(), &fakeMeter{}))
+	lost := filepath.Join(b.folders.path, "lost")
+	ok(t, os.Mkdir(lost, 0o700))
+	ok(t, os.Chown(lost, 64200, 64200))
+	fi, err := os.Lstat(filepath.Join(b.folders.path, installed(t, b, 3979)))
+	ok(t, err)
+	if st := fi.Sys().(*syscall.Stat_t); st.Uid != 64201 || st.Gid != 64201 || fi.Mode().Perm() != 0o700 {
+		t.Errorf("%d:%d %s", st.Uid, st.Gid, fi.Mode())
+	}
+}

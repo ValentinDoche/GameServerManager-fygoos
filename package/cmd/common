@@ -11,7 +11,8 @@ DOCKER_SOCK=/var/run/docker.sock
 # user FygoOS makes for the package: it may own the shared folder and the folder
 # of the app, where root works.
 WEB_ID=2000005190
-GAME_ID=2000005191
+GAME_ID=2000005191 # the first of GAME_IDS: each game server has its own
+GAME_IDS=20 # MaxServers in src/gsm/broker/broker.go
 
 APP_DIR="$(readlink -f -- "${TRIM_APPDEST}")"
 VAR_DIR="$(readlink -f -- "${TRIM_PKGVAR}")"

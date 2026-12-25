@@ -12,9 +12,9 @@ set -u
 BIN=$(readlink -f "${1:?usage: proto.sh <binary>}")
 PORT=${PORT:-18500}
 GAME=${GAME:-14000}
-WEB_UID=${WEB_UID:-64201}
-GAME_UID=${GAME_UID:-64200}
-OTHER_UID=64202
+WEB_UID=${WEB_UID:-64190}
+GAME_UID=${GAME_UID:-64200} # the first of 20
+OTHER_UID=64191
 DOCKER_SOCK=/var/run/docker.sock
 PRE=/app/gameservermanager
 

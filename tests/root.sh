@@ -84,11 +84,19 @@ refused() { # name, message
   check "$1: message" 1 "$(grep -c "$2" /tmp/err)"
   check "$1: no program" "0 0" "$(count broker) $(count serve)"
 }
-for id in $WEB $GAME; do
+# The web server, then the first, one and the last of the 20 game servers.
+for id in $WEB $GAME $((GAME + 7)) $((GAME + 19)); do
   echo "someone:x:$id:$id::/:/bin/sh" >> /etc/passwd
-  refused "number $id taken" "$id.*already used"
+  refused "user $id taken" "number $id,.*already used"
   sed -i /someone/d /etc/passwd
+  echo "someone:x:$id:" >> /etc/group
+  refused "group $id taken" "number $id,.*already used"
+  sed -i /someone/d /etc/group
 done
+echo "someone:x:$((GAME + 20)):$((GAME + 20))::/:/bin/sh" >> /etc/passwd
+check "number after the last one taken: start" 0 "$(cmd main start)"
+check "number after the last one taken: stop" 0 "$(cmd main stop)"
+sed -i /someone/d /etc/passwd
 # Each folder on the path is for root only: its owner, group, mode, and the text.
 # The mode is the last one set: chown takes the sticky bit away.
 open_to() { # name, folder, owner:group, mode
