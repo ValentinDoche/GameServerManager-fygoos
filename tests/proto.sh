@@ -114,6 +114,10 @@ has "usage is measured" "$U" '"memory_mb":'
 step "the app is killed: the game lives on, and is found again"
 stop_app -9
 has "container still running" "$(docker inspect -f '{{.State.Running}}' "$C")" true
+start_app -docker "$T/no-docker.sock"
+a=$(win DELETE "/api/servers/$A"); echo "     $a"; has "no deletion while Docker does not answer" "$a" '"engine_unavailable"'
+[ -x "$T/data/servers/$A/app/usr/games/openttd" ] && ok "folder untouched" || bad "folder deleted"
+stop_app -TERM
 start_app
 wait_state "$A" running 10
 has "same container" "$(container "$A")" "$C"
@@ -161,12 +165,12 @@ win POST "/api/servers/$A/start" >/dev/null
 wait_state "$A" running 40
 
 step "over the storage limit (written by the game's own container)"
-docker exec "$(container "$A")" sh -c 'head -c 600M /dev/zero > /data/big'
+docker exec "$(container "$A")" sh -c 'mkdir -p /data/locked/in && touch /data/locked/in/x && chmod 0 /data/locked/in /data/locked && head -c 600M /dev/zero > /data/big'
 wait_state "$A" disk_full 60
 port "/api/servers/$A" | sed 's/^/     /'
 has "start refused" "$(win POST "/api/servers/$A/start")" '"disk_full"'
 
-step "deletion"
+step "deletion, with folders the game has locked"
 win DELETE "/api/servers/$A"
 [ -z "$(docker ps -aq --filter "label=gsm.server=$A")" ] && ok "container gone" || bad "container left"
 [ ! -e "$T/data/servers/$A" ] && ok "folder gone" || bad "folder left"
