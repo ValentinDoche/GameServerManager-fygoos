@@ -237,11 +237,11 @@
   function iconBtn(id, label, ic, fn, cls, attrs) {
     return btn(id, label, ic, fn, ".icon" + (cls || ""), Object.assign({ title: label }, attrs));
   }
-  var STATUS = { running: "Running", stopped: "Stopped", starting: "Starting", stopping: "Stopping", installing: "Installing", crashed: "Crashed", error: "Failed", disk_full: "Storage full", unknown: "Unknown" };
+  var STATUS = { running: "Running", stopped: "Stopped", starting: "Starting", stopping: "Stopping", installing: "Installing", crashed: "Crashed", error: "Failed", disk_full: "Storage full", delete_failed: "Not deleted", unknown: "Unknown" };
   function stateOf(s) { return data.info.runtime.ok ? s.status : "unknown"; }
   function stateChip(s) {
     var st = stateOf(s);
-    return h("span.chip.state", { "data-status": st === "error" || st === "disk_full" ? "crashed" : st }, h("i"), STATUS[st] + (st === "installing" && s.progress != null ? " " + s.progress + "%" : ""));
+    return h("span.chip.state", { "data-status": ["error", "disk_full", "delete_failed"].indexOf(st) >= 0 ? "crashed" : st }, h("i"), STATUS[st] + (st === "installing" && s.progress != null ? " " + s.progress + "%" : ""));
   }
   function tile(id) { return h("span.tile", { "data-game": game(id).id, "aria-hidden": "true" }, icon(id)); }
   function notice(tone, title, text, actions) {
@@ -552,7 +552,7 @@
     var top = null, STEPS = ["Download the image", "Run the installation"];
     if (st === "installing") top = h("section.card.install", { "aria-label": "Installation" }, h("div.spread", null, h("b", null, STEPS[s.step] + " (step " + (s.step + 1) + " of " + STEPS.length + ")"), h("span.num", null, s.progress == null ? "" : s.progress + "%")), h("progress", { value: s.progress, max: 100, "aria-label": "Installation progress" }), h("p.help", null, "You can close this window. The installation continues on the NAS."));
     if (st === "crashed") top = notice("bad", "The server stopped unexpectedly", s.crash);
-    if (st === "error" || st === "disk_full") top = notice("bad", st === "error" ? "Something went wrong" : "Storage limit reached", s.crash);
+    if (st === "error" || st === "disk_full" || st === "delete_failed") top = notice("bad", { error: "Something went wrong", disk_full: "Storage limit reached", delete_failed: "Deletion not finished" }[st], s.crash);
     if (st === "stopping") top = notice("info", "Saving and stopping", "This can take up to a minute.");
     if (st === "starting") top = notice("info", "Starting", "Players can join when the state is Running.");
     var on = st === "running", address = data.info.address + ":" + s.ports[0].port;

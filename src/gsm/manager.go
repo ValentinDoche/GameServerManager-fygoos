@@ -26,6 +26,8 @@ const (
 	Crashed    State = "crashed"
 	DiskFull   State = "disk_full"
 	Failed     State = "error"
+	// DeleteFailed: part of the files may be gone. It can only be deleted again.
+	DeleteFailed State = "delete_failed"
 )
 
 const (
@@ -135,6 +137,9 @@ func New(opt Options) (*Manager, error) {
 				s.failure = CodeInterrupted
 			}
 		}
+		if r.Deleting {
+			s.state = DeleteFailed
+		}
 		m.servers[r.ID] = s
 	}
 	return m, nil
@@ -200,6 +205,10 @@ func (m *Manager) adopt() error {
 		if s.container != "" {
 			m.mu.Unlock()
 			continue // found by an earlier try
+		}
+		if s.Deleting && !c.Running {
+			m.mu.Unlock()
+			continue // the next deletion removes it
 		}
 		s.container, s.started = c.ID, c.StartedAt
 		s.state = Starting
@@ -834,11 +843,20 @@ func (m *Manager) Delete(ctx context.Context, id string) error {
 		}
 		return err
 	}
+	m.mu.Lock()
+	s.Deleting = true // saved first: the app may be stopped in the middle
+	err = m.save()
+	if err != nil {
+		s.state, s.Deleting = before, before == DeleteFailed
+		m.mu.Unlock()
+		return fail(CodeDelete, err)
+	}
+	m.mu.Unlock()
 	err = m.store.removeFolder(id)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if err != nil {
-		s.state, s.failure = Failed, CodeDelete
+		s.state = DeleteFailed
 		return fail(CodeDelete, err)
 	}
 	delete(m.servers, id)

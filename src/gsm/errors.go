@@ -65,7 +65,7 @@ var messages = map[Code]struct {
 	CodeInterrupted:    {http.StatusConflict, "The installation was interrupted. Delete this server and add it again."},
 	CodeStart:          {http.StatusBadGateway, "The server could not start. See the log of the app."},
 	CodeStop:           {http.StatusBadGateway, "The server could not be stopped. See the log of the app."},
-	CodeDelete:         {http.StatusInternalServerError, "The server could not be deleted completely. See the log of the app."},
+	CodeDelete:         {http.StatusInternalServerError, "The server could not be deleted completely. Delete it again, or see the log of the app."},
 	CodeCommandNotSent: {http.StatusBadGateway, "The command could not be sent."},
 	CodeInternal:       {http.StatusInternalServerError, "Something went wrong. See the log of the app."},
 }

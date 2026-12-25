@@ -339,6 +339,7 @@ func TestASymlinkInsteadOfTheFolderIsNeverFollowed(t *testing.T) {
 	os.Symlink(outside, folder)
 	wantCode(t, m.Start(t.Context(), id), CodeStart)
 	wantCode(t, m.Delete(t.Context(), id), CodeDelete)
+	wantCode(t, m.Start(t.Context(), id), CodeWrongState)
 	if _, err := os.Stat(keep); err != nil {
 		t.Error("a file outside was deleted")
 	}
@@ -430,4 +431,61 @@ func TestNothingIsDeletedWhileTheEngineIsDown(t *testing.T) {
 		t.Error("the folder was deleted")
 	}
 	waitState(t, m, id, Stopped)
+}
+
+// ordinary skips a test about file rights: they don't stop root, nor Windows.
+func ordinary(t *testing.T) {
+	if os.Geteuid() <= 0 {
+		t.Skip("needs an ordinary user on Linux")
+	}
+}
+
+func TestAGameCannotPreventItsDeletionWithFileRights(t *testing.T) {
+	ordinary(t)
+	dir, outside := t.TempDir(), t.TempDir()
+	m := startManager(t, dir, newFake())
+	id := newServer(t, m, 3979)
+	folder := filepath.Join(dir, "servers", id)
+	deep := filepath.Join(folder, "a", "b", "c")
+	if err := errors.Join(os.MkdirAll(deep, 0o700), os.WriteFile(filepath.Join(deep, "x"), nil, 0), os.Chmod(outside, 0o500),
+		os.Symlink(outside, filepath.Join(folder, "a", "link")), os.Symlink(outside, filepath.Join(folder, "link"))); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{deep, filepath.Dir(deep), filepath.Join(folder, "a"), folder} {
+		if err := os.Chmod(d, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := m.Delete(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(folder); !os.IsNotExist(err) {
+		t.Errorf("the folder is still there: %v", err)
+	}
+	if fi, err := os.Stat(outside); err != nil || fi.Mode().Perm() != 0o500 {
+		t.Errorf("the target of a link was changed: %v, %v", fi, err)
+	}
+}
+
+func TestAServerHalfDeletedCannotBeStartedButCanBeDeletedAgain(t *testing.T) {
+	ordinary(t)
+	f, dir := newFake(), t.TempDir()
+	m := startManager(t, dir, f)
+	id := newServer(t, m, 3979)
+	servers := filepath.Join(dir, "servers")
+	os.Chmod(servers, 0o500) // the content goes, the folder can't
+	defer os.Chmod(servers, 0o700)
+	wantCode(t, m.Delete(t.Context(), id), CodeDelete)
+	for range 2 { // the second time after a restart of the app
+		if v, _ := m.Server(id); v.State != "delete_failed" || v.Error == nil || v.Error.Code != CodeDelete {
+			t.Errorf("state %s, %+v", v.State, v.Error)
+		}
+		wantCode(t, m.Start(t.Context(), id), CodeWrongState)
+		m.Close()
+		m = startManager(t, dir, f)
+	}
+	os.Chmod(servers, 0o700)
+	if err := m.Delete(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
 }

@@ -25,6 +25,7 @@ type Record struct {
 	DiskMB    int64             `json:"disk_mb"`
 	Created   time.Time         `json:"created"`
 	Installed bool              `json:"installed"`
+	Deleting  bool              `json:"deleting,omitempty"` // its folder may be partly gone
 	Failed    Code              `json:"failed,omitempty"`   // why the installation failed
 	Wanted    bool              `json:"wanted"`             // the user wants it to run
 	Ready     string            `json:"ready,omitempty"`    // container that said it was ready
@@ -158,5 +159,39 @@ func (s *Store) removeFolder(id string) error {
 		return err
 	}
 	defer root.Close()
+	if root.RemoveAll(id) == nil {
+		return nil
+	}
+	// The game owns its files and may have taken the rights off its folders.
+	if err := unlock(root, id); err != nil {
+		return err
+	}
 	return root.RemoveAll(id)
+}
+
+// unlock gives the owner its rights back on a folder and those inside. Links are
+// not followed: only what Lstat calls a folder is touched, and nothing changes
+// it meanwhile, the containers of the server being gone.
+func unlock(root *os.Root, dir string) error {
+	fi, err := root.Lstat(dir)
+	if err != nil || !fi.IsDir() {
+		return err
+	}
+	if fi.Mode().Perm()&0o700 != 0o700 {
+		if err := root.Chmod(dir, 0o700); err != nil {
+			return err
+		}
+	}
+	entries, err := fs.ReadDir(root.FS(), filepath.ToSlash(dir))
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			if err := unlock(root, filepath.Join(dir, e.Name())); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }

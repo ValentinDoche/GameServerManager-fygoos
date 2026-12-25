@@ -63,6 +63,9 @@ func (m *Manager) view(s *server) ServerView {
 	case Failed:
 		p := problem(s.failure)
 		v.Error = &p
+	case DeleteFailed:
+		p := problem(CodeDelete)
+		v.Error = &p
 	case DiskFull:
 		p := problem(CodeDiskFull)
 		v.Error = &p
