@@ -437,7 +437,7 @@
       function load() { cpu.replaceChildren.apply(cpu, use(on ? cores(s) : 0, s.cpuLimit, "", "CPU used")); }
       load(); if (on) live.push(load);
       return h("tr", { role: "row" },
-        h("td.c-name", { role: "cell" }, h("a.open#open-" + s.id, { href: "#/server/" + s.id + "/console" }, tile(s.game), h("span.who", null, h("b", null, nameOf(s)), h("small", null, h("span.st", { "data-status": stateOf(s) }, stateText(s)), game(s.game).name)))),
+        h("td.c-name", { role: "cell" }, h("a.open#open-" + s.id, { href: "#/server/" + s.id + "/console" }, tile(s.game), h("span.who", null, h("b", null, nameOf(s)), h("small", null, h("span.st", { "data-status": stateOf(s) }, stateText(s)), h("span.gname", null, game(s.game).name))))),
         h("td.c-state", { role: "cell" }, stateChip(s)),
         h("td.c-players" + (on ? "" : ".none"), { role: "cell" }, h("span.unit", null, "Players "), s.players + "/" + s.max),
         h("td.c-ports", { role: "cell" }, h("span.unit", null, s.ports.length > 1 ? "Ports " : "Port "), s.ports.map(function (p) { return h("span.port", null, p.port, h("small", null, " " + p.proto)); })),

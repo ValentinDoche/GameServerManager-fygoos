@@ -205,6 +205,7 @@ progress::-moz-progress-bar { background: var(--accent); }
 .who b, .who small { display: block; line-height: 18px; overflow-wrap: anywhere; }
 .who b { font-weight: 600; }
 .open:hover b { text-decoration: underline; }
+.gname { display: inline-block; } /* goes to the next line whole */
 .st, .sl { display: none; } /* state and slash of the stacked rows */
 .port { display: block; line-height: 18px; }
 .c-load { white-space: nowrap; }
