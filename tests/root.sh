@@ -152,6 +152,15 @@ check "program gone: uninstall, delete" 0 "$(uninstall true)"
 check "program gone: worlds kept" yes "$(yes [ -d "$SHARE/servers/a1" ])"
 
 ### The programs of the package
+# A Docker of the sandbox, without containers, or with one that stays ("left").
+docker_pid=""
+stand_in() {
+  local n
+  [ -z "$docker_pid" ] || { kill "$docker_pid"; wait "$docker_pid" 2>/dev/null; }
+  rm -f /run/docker.sock
+  /test/fake docker /run/docker.sock "$@" & docker_pid=$!
+  for ((n = 0; n < 50; n++)); do [ -S /run/docker.sock ] && return; sleep 0.1; done
+}
 lay_out
 container=""
 if [ "${GSM_TEST_DOCKER:-}" = 1 ]; then
@@ -168,6 +177,19 @@ check "package: web server refuses root" "[1-9]|1[01].|12[0-3]" "$(timeout 10 "$
 export TRIM_APP_STATUS=UPGRADE
 check "package: upgrade" "0 0 0" "$(cmd main stop) $(cmd uninstall_callback) $(cmd main start)"
 unset TRIM_APP_STATUS
+if [ -z "$container" ]; then
+  # What the program says when it cannot tell, or when a container is left: the
+  # worlds must stay.
+  check "package, no Docker: uninstall, delete" 0 "$(uninstall true)"
+  check "package, no Docker: worlds and settings kept" "yes yes" "$(yes [ -d "$SHARE/servers/a1" ]) $(yes [ -d "$VAR/broker" ])"
+  check "package, no Docker: message" 1 "$(stderr_has '^Docker does not answer')"
+  stand_in left
+  check "package, a container left: uninstall, delete" 0 "$(uninstall true)"
+  check "package, a container left: worlds and settings kept" "yes yes" "$(yes [ -d "$SHARE/servers/a1" ]) $(yes [ -d "$VAR/broker" ])"
+  check "package, a container left: message" 1 "$(stderr_has '^Some game servers could not be removed')"
+  stand_in
+  check "package: start with a Docker that answers" 0 "$(cmd main start)"
+fi
 check "package: uninstall, delete" 0 "$(uninstall true)"
 check "package: nothing left but the user's file" "0 0 1" "$(count broker) $(count serve) $(find "$SHARE" "$VAR" -mindepth 1 | wc -l)"
 if [ -n "$container" ]; then

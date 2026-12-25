@@ -49,9 +49,11 @@ jobs:
         run: bash build.sh
 
       # As a user, the scripts. As root, in a sandbox, the users, the rights, the
-      # deletion and the programs of the package, with the Docker of the runner.
+      # deletion and the programs of the package: with a stand-in for Docker, then
+      # with the Docker of the runner.
       - name: Integration test
         run: |
           CGO_ENABLED=0 go build -o "$RUNNER_TEMP/fake" tests/fake/main.go
           bash tests/integration.sh dist/gameservermanager.fpk "$RUNNER_TEMP/fake"
+          sudo bash tests/integration.sh dist/gameservermanager.fpk "$RUNNER_TEMP/fake"
           sudo GSM_TEST_DOCKER=1 bash tests/integration.sh dist/gameservermanager.fpk "$RUNNER_TEMP/fake"

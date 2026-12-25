@@ -49,6 +49,9 @@ func main() {
 	case "version":
 		fmt.Println(version)
 		return
+	case "docker": // a Docker without containers: docker <socket> [left]
+		docker(args)
+		return
 	case "sleep": // a container of the tests
 		time.Sleep(5 * time.Minute)
 		return
@@ -74,7 +77,7 @@ func main() {
 
 	if verb == "cleanup" {
 		if mode == "cleanup-error" {
-			log.Fatal("cleanup: asked to fail")
+			log.Fatal("cleanup: asked to fail") // status 1
 		}
 		return
 	}
@@ -94,6 +97,34 @@ func main() {
 		listen(verb, mode, get)
 	}
 	<-stop
+}
+
+// docker answers what the cleanup asks. With "left", it has one container of
+// the app and refuses to remove it.
+func docker(args []string) {
+	if len(args) == 0 {
+		log.Fatal("docker: no socket")
+	}
+	list := "[]"
+	if len(args) > 1 {
+		list = `[{"Id":"` + strings.Repeat("a", 64) + `","State":"exited","Labels":{"gsm.managed":"true"}}]`
+	}
+	listener, err := net.Listen("unix", args[0])
+	if err != nil {
+		log.Fatal(err)
+	}
+	log.Fatal(http.Serve(listener, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/_ping":
+			fmt.Fprint(w, "OK")
+		case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/containers/json"):
+			fmt.Fprint(w, list)
+		case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/networks"):
+			fmt.Fprint(w, "[]")
+		default:
+			http.Error(w, `{"message":"refused by the test"}`, http.StatusInternalServerError)
+		}
+	})))
 }
 
 // listen opens the socket, once the program has shown that it can write in its
