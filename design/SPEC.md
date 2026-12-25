@@ -43,8 +43,8 @@ Upper bounds are written `820.98px` and so on, so that no fractional width falls
 | 559 / 560 wide | Phone: bottom bar at any height, single-column forms, full-width buttons, dialogs from the bottom, server name above state and actions | Two-column forms, centred dialogs |
 | 820 / 821 wide | One column, targets of 44 px, table rows stacked, usage under the tabs. Bottom bar if taller than 480 | Rail, two columns, real tables |
 | 959 / 960 wide | Server table: the state is written with the game, under the name | State column |
-| 1099 / 1100 wide | Page scrolls, sticky title, two-column catalogue | Page never scrolls, frames scroll, three-column catalogue |
-| 1399 / 1400 wide | Catalogue 3x2, one list of players at a time, list or editor, Form or File | Catalogue on one row, three lists of players side by side, Settings in three columns, "This NAS" column on Servers, list and editor side by side, form and file side by side |
+| 1099 / 1100 wide | Page scrolls, sticky title, catalogue of 150 px cards | Page never scrolls, frames scroll, six cards on one row |
+| 1399 / 1400 wide | Catalogue of six columns, one list of players at a time, list or editor, Form or File | As many 180 px cards per row as fit, three lists of players side by side, Settings in three columns, "This NAS" column on Servers, list and editor side by side, form and file side by side |
 | 1699 / 1700 wide | 24 px margins | Content limited to 1600 px, centred. Bigger type if also 860 tall |
 | 480 / 481 high (560 wide or more) | Landscape phone: rail, only the tabs stay in place, page scrolls | Normal rules |
 | 699 / 700 high (1100 wide or more) | Rows of 56 px | Rows grow with the height (56 to 104), graphs grow. If also 1400 wide: a second row of cards takes the height left (help, limits, ports in use, graphs) |
@@ -53,7 +53,7 @@ Upper bounds are written `820.98px` and so on, so that no fractional width falls
 
 **Stacked rows, two levels.** Level 1: logo, name, state and game, actions. Level 2: players, ports, CPU, memory, disk, in five small columns with their label. Under 360 px the protocol of a port is only in the Ports tab. The name block is the link, 44 px high at least. The actions cell is last in the DOM and placed on level 1: the only other target of the row is the name, so the focus order is the visual order.
 
-**Second row of cards.** It is built from data the app already has, or it is help. Nothing there is needed to finish a task, so smaller windows do without it (Ports keeps it from 1100 px, where it fits). The graphs over one hour or one day need a small history from the API. Without it, leave the graph out.
+**Second row of cards.** It is built from data the app already has, or it is help. Nothing there is needed to finish a task, so smaller windows do without it (Ports and Add server keep it from 1100 px, where it fits). The graphs over one hour or one day need a small history from the API. Without it, leave the graph out.
 
 ## 4. Navigation
 
@@ -82,8 +82,10 @@ Routes: `#/servers`, `#/add`, `#/add/<game>`, `#/add/import`, `#/add/import/revi
 - States: loading (skeleton), no server, app not answering, runtime unavailable (state "Unknown", actions disabled, cause and action in the notice).
 
 ### Add server
-- Catalogue: a card has the logo, the name, one tag per architecture (`x86-64`, `ARM64`) and the button. Nothing else. Order: Minecraft Java, Terraria, Factorio, Mindustry, Valheim, Another game (neutral icon, no tag).
-- On a NAS whose architecture is not in the tags, the game is greyed, last, without a button, and says "Does not run on this NAS".
+- Catalogue: a card has the logo, the name, one tag per architecture (`x86-64`, `ARM64`) and the button. Nothing else. Order: Minecraft Java, Terraria, Factorio, Mindustry, Valheim, Another game (neutral icon, no tag), always the last card.
+- Card: about 165 px high, 180 px wide at most, logo of 48 px. The grid starts at the top left and cards never stretch. Up to 820 px: one line per game, logo, name and tags, button of 44 px on the right.
+- Under the cards, from 1100 px: How it works, Limits of your servers, Ports in use. They help to choose the resources and the port of the next step. From 1400 px wide and 860 high also: CPU and memory of the NAS over the last hour. Below 1100 px: nothing.
+- On a NAS whose architecture is not in the tags, the game is greyed, after the others and before Another game, without a button, and says "Does not run on this NAS".
 - Advised memory, licence and Steam account are in the form, not on the card.
 - Form: server (name, variables of the game) and **Resources** (below), then the port. A free port is proposed. A conflict names the other server and offers a free port.
 - Licence: a dialog after Continue. **The box is never ticked in advance, not even on a second attempt.** The server must record the acceptance, not only the interface.

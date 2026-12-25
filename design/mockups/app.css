@@ -238,16 +238,18 @@ progress::-moz-progress-bar { background: var(--accent); }
 @keyframes pulse { to { opacity: 0.45; } }
 
 /* Add server */
-.catalog { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; align-content: start; }
-.game { padding: 18px 12px; display: flex; flex-direction: column; align-items: center; gap: 12px; text-align: center; }
-.game .tile { width: 64px; height: 64px; border-radius: 14px; }
-.game .tile .i { width: 34px; height: 34px; }
-.gametext { min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 8px; }
-.game > .btn { margin-top: auto; }
+.catalog { display: grid; grid-template-columns: repeat(auto-fill, 150px); gap: 12px; align-content: start; justify-content: start; }
+.game { padding: 10px 8px; display: flex; flex-direction: column; align-items: center; gap: 7px; text-align: center; }
+.game h2 { font-size: 14px; line-height: 20px; }
+.game .tile { width: 48px; height: 48px; border-radius: 12px; }
+.game .tile .i { width: 28px; height: 28px; }
+.gametext { min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 5px; }
+.gametext .chips { justify-content: center; }
+.game > .btn { min-height: 34px; margin-top: auto; padding: 4px 16px; }
 .game[data-off] { background: transparent; border-style: dashed; }
 .game[data-off] .tile { background: var(--chip); color: var(--muted); filter: grayscale(1); }
 .game[data-off] h2 { color: var(--muted); }
-.game .reason { color: var(--warn); font-size: 13px; line-height: 18px; font-weight: 500; }
+.game > .reason, .game .reason { padding: 0; color: var(--warn); font-size: 13px; line-height: 17px; font-weight: 500; }
 
 /* Extra cards: only in large windows, see the end of the file. */
 .stack2 { flex: 1 0 auto; display: flex; flex-direction: column; }
@@ -379,6 +381,13 @@ textarea.code:read-only { color: var(--muted); }
   .two, .consolepage { grid-template-columns: minmax(0, 1fr); gap: 12px; align-content: start; }
   .two { flex: none; }
   .consolepage { grid-template-rows: 1fr auto; }
+  /* A card becomes a line: logo, name and tags, button. */
+  .catalog { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .game { padding: 8px 12px; flex-direction: row; gap: 12px; text-align: left; }
+  .game .tile { width: 44px; height: 44px; border-radius: 10px; }
+  .gametext { flex: 1 1 0; align-items: flex-start; gap: 3px; }
+  .gametext .chips { justify-content: flex-start; }
+  .game > .btn { margin: 0; }
   .strip { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 0; }
   .fact:nth-child(odd) { border-left: 0; }
   .stats dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 20px; }
@@ -446,12 +455,6 @@ textarea.code:read-only { color: var(--muted); }
   .settings, .fields:not(.res) { grid-template-columns: minmax(0, 1fr); }
   .fields { gap: 14px; }
   .bar .btn { width: 100%; }
-  .catalog { grid-template-columns: minmax(0, 1fr); gap: 10px; }
-  .game { padding: 10px 12px; flex-direction: row; text-align: left; }
-  .game .tile { width: 44px; height: 44px; border-radius: 10px; }
-  .game .tile .i { width: 26px; height: 26px; }
-  .gametext { flex: 1 1 0; align-items: flex-start; gap: 5px; }
-  .game > .btn { margin: 0; }
   .logwrap { min-height: clamp(180px, calc(100vh - 330px), 420px); } /* the command stays in view */
   .bar .help { flex-basis: 100%; }
   .consent > .btn, .consent > .acts { width: 100%; }
@@ -523,7 +526,8 @@ textarea.code:read-only { color: var(--muted); }
   pre.code { min-height: 0; }
   .catalog { overflow: auto; }
   .settings { grid-template-rows: none; overflow: auto; }
-  /* Ports has room for its help at every framed size. */
+  /* Ports and Add server have room for its help at every framed size. */
+  .catalog { grid-template-columns: repeat(6, minmax(0, 180px)); }
   .always { gap: 14px; grid-template-rows: minmax(0, auto) minmax(120px, 1fr); }
   .always > .more { min-height: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: minmax(0, 1fr); gap: 14px; }
   .logwrap { min-height: 0; }
@@ -566,10 +570,7 @@ textarea.code:read-only { color: var(--muted); }
   .config[data-view] .pane-form { display: block; }
   .cfgseg { display: none; }
   .cfgform .fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .catalog { grid-template-columns: repeat(6, minmax(0, 1fr)); }
-  .game { padding: 22px 12px; }
-  .game .tile { width: 76px; height: 76px; }
-  .game .tile .i { width: 42px; height: 42px; }
+  .catalog { grid-template-columns: repeat(auto-fill, 180px); } /* more columns, never wider cards */
   .fields { gap: 18px; }
   .settings { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .settings > .extra { display: flex; flex-direction: column; min-height: 0; }
@@ -604,6 +605,12 @@ textarea.code:read-only { color: var(--muted); }
   .wide { grid-area: 1 / 2 / 3 / 3; }
 }
 
+.choose > .trend { display: none; }
+@media (min-width: 1400px) and (min-height: 860px) { /* the graphs of the NAS take what the lists leave */
+  .choose { grid-template-rows: auto minmax(200px, auto) minmax(140px, 1fr); }
+  .choose > .trend { display: grid; }
+}
+
 /* ---------- 1600 px of content at most, in the middle ---------- */
 @media (min-width: 1700px) {
   .top, .tabrow, .content { padding-left: max(24px, calc((100% - 1600px) / 2)); padding-right: max(24px, calc((100% - 1600px) / 2)); }
@@ -623,9 +630,7 @@ textarea.code:read-only { color: var(--muted); }
   .cardhead { min-height: 54px; }
   .plain li, .steps li { min-height: 54px; }
   .pairs > div { padding: 10px 0; }
-  .game { padding: 30px 16px; gap: 16px; }
-  .game .tile { width: 104px; height: 104px; border-radius: 20px; }
-  .game .tile .i { width: 58px; height: 58px; }
+  .game > .btn { min-height: 36px; }
 }
 
 /* ---------- Very tall: bigger again, and what stays compact goes to the middle ---------- */

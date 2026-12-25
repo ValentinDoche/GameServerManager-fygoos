@@ -452,10 +452,15 @@
         h("section.card.frame", { "data-scroll": "servers", tabindex: "0", "aria-label": "List of servers" }, h("table.tbl.t-servers", { role: "table" },
           h("thead", { role: "rowgroup" }, h("tr", { role: "row" }, ["Server", "State", "Players", "Ports", "CPU cores", "Memory", "Disk", "Actions"].map(function (t, n) { return h("th" + (n === 7 ? ".c-act" : ""), { role: "columnheader" }, t); }))),
           h("tbody", { role: "rowgroup" }, rows))),
-        trendCard("Last hour", trend("CPU, last hour", sum("cpu").toFixed(1) + " cores now", i.cores + " cores", [30, 34, 28, 41, 52, 47, 38, 36, 44, 40, 39, 42]), trend("Memory, last hour", gb(sum("mem")) + " now", gb(i.memTotal), [18, 18, 19, 21, 24, 24, 25, 25, 26, 25, 26, 26])),
+        nasTrend(),
         h("aside.wide", { "aria-label": "This NAS" },
           card("This NAS", null, h("dl.pairs", null, pair("Address", i.address), pair("Processor", i.arch + ", " + i.cores + " cores"), pair("Memory free", gb(i.memFree)), pair("Storage free", gb(i.diskFree)), pair("Runtime", i.runtime.ok ? i.runtime.name : "Unavailable"))),
           portsCard())))];
+  }
+  function nasTrend() {
+    var up = data.servers.filter(function (s) { return s.status === "running"; }), i = data.info;
+    function sum(k) { return up.reduce(function (t, s) { return t + s[k]; }, 0); }
+    return trendCard("Last hour", trend("CPU, last hour", sum("cpu").toFixed(1) + " cores now", i.cores + " cores", [30, 34, 28, 41, 52, 47, 38, 36, 44, 40, 39, 42]), trend("Memory, last hour", gb(sum("mem")) + " now", gb(i.memTotal), [18, 18, 19, 21, 24, 24, 25, 25, 26, 25, 26, 26]));
   }
   function trendCard(label) { return h("section.card.trend", { "aria-label": label }, Array.prototype.slice.call(arguments, 1)); }
   function trend(title, now, max, values, from) { return h("div", null, h("div.spread", null, h("h2", null, title), h("span.help.num", null, now)), h("div.plot", null, h("span.help", null, max), spark(values)), h("div.spread.help", null, h("span", null, from || "1 hour ago"), h("span", null, "Now"))); }
@@ -468,9 +473,9 @@
     function one(id, name, tags, action, off) { return h("li.card.game", { "data-off": off ? "true" : null }, tile(id), h("div.gametext", null, h("h2", null, name), tags.length > 0 && h("div.chips", null, tags.map(function (a) { return h("span.chip", null, a); })), off && h("p.reason", null, "Does not run on this NAS")), action); }
     var other = one("custom", "Another game", [], h("a.btn#set-import", { href: "#/add/import", "aria-label": "Import another game" }, "Import"));
     var cards = list.map(function (g) { return one(g.id, g.name, g.arch, runs(g) && h("a.btn#set-" + g.id, { href: "#/add/" + g.id, "aria-label": "Set up " + g.name }, "Set up"), !runs(g)); });
-    cards.splice(list.filter(runs).length, 0, other);
-    return [top("Add server", null, ["#/servers", "Back to servers"]), h("div.content", null, runtimeNotice(), h("div.stack2", null, h("ul.catalog", null, cards),
-      more(steps("How it works", ["Choose a game, a name and the resources to give.", "The app downloads the game and installs it. You can follow it in the console.", "Start the server and share its address."]), limitsCard(), portsCard())))];
+    cards.push(other);
+    return [top("Add server", null, ["#/servers", "Back to servers"]), h("div.content", null, runtimeNotice(), h("div.stack2.always.choose", null, h("ul.catalog", null, cards),
+      more(steps("How it works", ["Choose a game, a name and the resources to give.", "The app downloads the game and installs it. You can follow it in the console.", "Start the server and share its address."]), limitsCard(), portsCard()), nasTrend()))];
   }
   function pageForm(g) {
     var d = draft("add-" + g.id), wanted = demo("conflict") ? g.port : freePort(g.port, g.proto), user = owner(g.port, g.proto);

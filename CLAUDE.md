@@ -116,6 +116,8 @@ Every image in `docs/screenshots/` is taken on FygoOS and renewed by each releas
 
 - 2026-12-25: the catalogue shows the official logo of each game, and a game card holds only the logo, the name and the architecture tags (`x86-64`, `ARM64`): no description, no memory tag. Why: asked by the owner. The logos are local files of the package (the UI downloads nothing), each with its source and terms of use in a `SOURCES.md` next to them.
 
+- 2026-12-25: official logos for every game, Minecraft, Terraria and Valheim included, after the owner was told what their terms say (see `design/mockups/games/SOURCES.md`). Why: the owner's choice, as game server hosts do; the logo only names the game. The app says it is not affiliated with the publishers. The game cards of "Add server" are small.
+
 ## Open decisions
 
 Not validated by the owner. Each line: the option taken for now, why, and what a change of mind would cost. Details and sources in `docs/ARCHITECTURE.md`.
@@ -134,7 +136,7 @@ Decided by the Lead while the owner was away (2026-12-25), after three independe
 - **Port**: no TCP port in V1 (window only), so no `wizard/config`. Why: the port carries no identity. Cost of a change: small, the gateway already does it.
 - **Libraries**: none for the console and the file editor in the prototype (`<pre>` and `<textarea>`). xterm.js or CodeMirror would be the first non-standard resources of the UI: to decide after the owner has tried the prototype.
 - **License of the repo**: not chosen.
-- **Game logos**: they are trademarks of their publishers, shipped in a public repo and package. Taken only from official sources, terms recorded; a logo whose terms forbid this use keeps a neutral drawing until the owner decides. Cost of a change: swapping image files. State on 2026-12-25: Mindustry (official repo, GPL-3.0, notice kept) and Factorio (press page; to confirm with the publisher before publishing) have their logo; Minecraft (its EULA forbids tools that look official "such as by using our logos"), Terraria (site terms forbid copy and public display) and Valheim (written agreement required) keep a neutral drawing. Details in `design/mockups/games/SOURCES.md`.
+- **Game logos**: decided by the owner (see above). Still open: confirming with Factorio's publisher before publishing, as its press page asks.
 - **Charts in large windows**: the mockups fill large windows with small charts (CPU and memory over an hour, players over a day). They need a short history in the API; without it they go and part of the empty space comes back.
 - **Prototype**: branch `proto/first-game`, one game (OpenTTD: GPL v2, no EULA, no account, Debian packages for ARM64 and x86-64). Throwaway if the architecture changes. It runs as one process in the group of the Docker socket, without the broker split. What was run is in `docs/ARCHITECTURE.md`, "Prototype".
 - **Workaround for a cause outside the repo, to confirm**: OpenTTD handles two lines received together on standard input late, so `quit` waited until SIGTERM. The prototype spaces console lines by 250 ms (`commandGap` in `manager.go`). Made without the owner's opinion because he was away. Cost of a change: remove the constant; options are to keep it, to report it upstream, or to stop OpenTTD by signal.
