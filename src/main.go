@@ -19,6 +19,7 @@ import (
 
 	"gameservermanager-fygoos/gsm"
 	"gameservermanager-fygoos/gsm/broker"
+	"gameservermanager-fygoos/gsm/logs"
 )
 
 var version = "dev" // set by the build: -ldflags "-X main.version=1.0.0-1"
@@ -102,6 +103,7 @@ func runBroker(ctx context.Context, args []string) error {
 			return err
 		}
 	}
+	log.SetOutput(logs.Limited(os.Stderr, logs.MaxSize))
 	b, err := broker.New(broker.Options{Servers: *servers, State: *state, GameUID: *gameUID, GameGID: *gameGID, Engine: broker.NewDocker(*docker)})
 	if err != nil {
 		return err
@@ -163,6 +165,7 @@ func runServe(ctx context.Context, args []string) error {
 		// The gateway reads this file for a port: one that can't exist gives none.
 		*settings = filepath.Join(os.DevNull, "none")
 	}
+	log.SetOutput(logs.Limited(os.Stderr, logs.MaxSize))
 	m, err := gsm.NewManager(gsm.NewClient(*brokerSocket), *state)
 	if err != nil {
 		return err

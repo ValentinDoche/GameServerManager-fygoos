@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"gameservermanager-fygoos/gsm/logs"
 	"gameservermanager-fygoos/gsm/wire"
 )
 
@@ -25,6 +26,7 @@ const (
 		"connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'; frame-ancestors 'self'"
 	heartbeat    = 25 * time.Second // the nginx of FygoOS cuts a silent connection after 300 s
 	writeTimeout = 15 * time.Second
+	errorsLogged = 5 // a minute for each code: any local user can cause some
 )
 
 // Handler serves the UI and the API, under prefix or not (the gateway may strip
@@ -35,7 +37,7 @@ func Handler(m *Manager, prefix string, access *Access, audit *Audit) http.Handl
 	if err != nil {
 		panic(err) // the ui folder is embedded at build time
 	}
-	a := api{m: m, access: access, audit: audit, run: strconv.FormatInt(time.Now().UnixNano(), 36)}
+	a := api{m: m, access: access, audit: audit, errors: logs.NewLimiter(errorsLogged, time.Minute), run: strconv.FormatInt(time.Now().UnixNano(), 36)}
 	mux := http.NewServeMux()
 	files := http.FileServerFS(ui)
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
@@ -120,7 +122,7 @@ func Handler(m *Manager, prefix string, access *Access, audit *Audit) http.Handl
 		}
 		// No redirect to a cleaned path: it would lose the prefix.
 		if p := r2.URL.Path; path.Clean(p) != strings.TrimSuffix(p, "/") && p != "/" {
-			writeError(w, r, wire.Fail(wire.CodeNotFound, nil))
+			a.fail(w, r, wire.Fail(wire.CodeNotFound, nil))
 			return
 		}
 		mux.ServeHTTP(w, r2)
@@ -131,7 +133,8 @@ type api struct {
 	m      *Manager
 	access *Access
 	audit  *Audit
-	run    string // tells the line numbers of this run from those of another
+	errors *logs.Limiter // by code
+	run    string        // tells the line numbers of this run from those of another
 }
 
 // guard lets a request through when its sender has a right on the server of the
@@ -143,7 +146,7 @@ func (a api) guard(right Right, next func(http.ResponseWriter, *http.Request, Us
 			err = next(w, r, u)
 		}
 		if err != nil {
-			writeError(w, r, err)
+			a.fail(w, r, err)
 		}
 	}
 }
@@ -177,11 +180,11 @@ func (a api) change(action string, right Right, next func(http.ResponseWriter, *
 	})
 	return func(w http.ResponseWriter, r *http.Request) {
 		if v := r.Header.Values("X-Requested-With"); len(v) != 1 || v[0] != requestedWith {
-			writeError(w, r, wire.Fail(CodeMissingHeader, nil))
+			a.fail(w, r, wire.Fail(CodeMissingHeader, nil))
 			return
 		}
 		if !sameOrigin(r) {
-			writeError(w, r, wire.Failf(CodeBadOrigin, "Origin %.100q, Host %.100q, Sec-Fetch-Site %.40q", r.Header.Get("Origin"), r.Host, r.Header.Get("Sec-Fetch-Site")))
+			a.fail(w, r, wire.Failf(CodeBadOrigin, "Origin %.100q, Host %.100q, Sec-Fetch-Site %.40q", r.Header.Get("Origin"), r.Host, r.Header.Get("Sec-Fetch-Site")))
 			return
 		}
 		guarded(w, r)
@@ -209,10 +212,10 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Write(append(b, '\n')) //nolint:errcheck // the client may be gone
 }
 
-func writeError(w http.ResponseWriter, r *http.Request, err error) {
+func (a api) fail(w http.ResponseWriter, r *http.Request, err error) {
 	code := wire.CodeOf(err)
 	if code != CodeForbidden && code != CodeMissingHeader && code != wire.CodeNotFound {
-		log.Printf("%s %.200q: %v", r.Method, r.URL.Path, err)
+		a.errors.Printf(string(code), "%s %.200q: %.500v", r.Method, r.URL.Path, err)
 	}
 	writeJSON(w, messages[code].status, map[string]*Problem{"error": problem(code)})
 }

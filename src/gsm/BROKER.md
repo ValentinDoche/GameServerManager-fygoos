@@ -58,6 +58,10 @@ program (`broker/templates/`), or are constants in `docker.go`.
 
 At most 128 requests at a time, 64 of them for logs.
 
+Its log takes 1 MB at most, while it runs too: when it is full, it starts again
+from its last 256 KB. A refusal is logged 5 times a minute for each code, then
+counted.
+
 ## What it acts on
 
 - A container needs the label `gsm.managed=true` **and** a server that is in the

@@ -2,7 +2,10 @@ package gsm
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
+	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -160,6 +163,24 @@ func TestAPathOutOfTheServersIsNotFound(t *testing.T) {
 	}
 	if len(f.calls) != 0 {
 		t.Errorf("sent to the broker: %q", f.calls)
+	}
+}
+
+func TestTheSameErrorOverAndOverDoesNotFillTheLog(t *testing.T) {
+	m, _ := startManager(t, t.TempDir(), newFake())
+	h := testHandler(t, m, NewAccess(peer{1000, true}.UID, nil)) // any local user
+	var out bytes.Buffer
+	log.SetOutput(&out)
+	defer log.SetOutput(os.Stderr)
+	for i := range 2000 {
+		q := request{method: "POST", path: fmt.Sprintf("/api/servers/%016x/start", i), with: ours, admin: yes,
+			header: map[string][]string{"Origin": {fmt.Sprintf("http://%d.example", i)}}}
+		if w := q.send(h); w.Code != http.StatusForbidden {
+			t.Fatal(w.Code, w.Body)
+		}
+	}
+	if n := strings.Count(out.String(), "\n"); n == 0 || n > 10 {
+		t.Errorf("%d lines", n)
 	}
 }
 

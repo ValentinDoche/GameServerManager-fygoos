@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -126,4 +129,20 @@ func FuzzInstallRequest(f *testing.F) {
 			t.Error(err)
 		}
 	})
+}
+
+func TestTheSameRefusalOverAndOverDoesNotFillTheLog(t *testing.T) {
+	b, _ := startBroker(t, options(t.TempDir(), newFake(), &fakeMeter{}))
+	h := b.Handler()
+	var out bytes.Buffer
+	log.SetOutput(&out)
+	defer log.SetOutput(os.Stderr)
+	for i := range 2000 {
+		send(h, "POST", fmt.Sprintf("/v1/servers/%016x/start", i), "")
+		send(h, "GET", fmt.Sprintf("/v1/servers/%016x/logs?since=%d", i, i), "")
+		send(h, "PUT", fmt.Sprintf("/v1/servers/%016x", i), "{")
+	}
+	if n := strings.Count(out.String(), "\n"); n == 0 || n > 20 {
+		t.Errorf("%d lines", n)
+	}
 }
