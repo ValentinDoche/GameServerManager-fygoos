@@ -54,7 +54,10 @@ h1:focus-visible { outline: none; } /* focused by the app after a page change, n
 .sr { position: fixed; top: 0; left: 0; width: 1px; height: 1px; padding: 0; border: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 /* Shell */
-.app { display: flex; height: 100vh; height: 100dvh; }
+.app { display: flex; height: 100vh; height: 100dvh; padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); }
+.skip { position: fixed; z-index: 30; top: calc(8px + env(safe-area-inset-top)); left: calc(8px + env(safe-area-inset-left)); }
+.side .skip:not(:focus-visible) { width: 1px; height: 1px; min-height: 0; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.side .skip:focus-visible { min-height: 44px; padding: 0 16px; background: var(--card); color: var(--text); font-size: 14px; }
 .side { width: calc(64px + env(safe-area-inset-left)); padding: 10px 6px 10px calc(6px + env(safe-area-inset-left)); flex-shrink: 0; display: flex; flex-direction: column; gap: 6px; background: var(--card); border-right: 1px solid var(--line); overflow-y: auto; }
 .side a, .side button { min-height: 52px; padding: 4px 0; flex-shrink: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; border: 0; border-radius: 9px; background: transparent; color: var(--muted); font-size: 11px; line-height: 13px; font-weight: 500; text-align: center; text-decoration: none; }
 .side a:hover, .side button:hover { color: var(--text); }
@@ -62,7 +65,7 @@ h1:focus-visible { outline: none; } /* focused by the app after a page change, n
 .side .demo { margin-top: auto; }
 .main { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; overflow: hidden auto; overscroll-behavior: contain; padding-right: env(safe-area-inset-right); }
 .top { min-height: 58px; padding: 8px 24px; flex-shrink: 0; display: flex; align-items: center; gap: 12px; border-bottom: 1px solid var(--line); background: var(--bg); }
-.top h1 { flex: 1 1 0; min-width: 0; line-height: 21px; overflow-wrap: anywhere; } /* 80 characters: two lines, never cut */
+.top h1 { unicode-bidi: isolate; flex: 1 1 0; min-width: 0; line-height: 21px; overflow-wrap: anywhere; } /* 80 characters: two lines, never cut */
 .top .tile { width: 34px; height: 34px; }
 .acts { display: flex; gap: 8px; flex-shrink: 0; }
 .acts:empty { display: none; }
@@ -122,12 +125,9 @@ h1:focus-visible { outline: none; } /* focused by the app after a page change, n
 .top .chip { flex-shrink: 0; }
 .tile { width: 36px; height: 36px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; border-radius: 9px; background: var(--chip); color: var(--muted); }
 .tile .i { width: 21px; height: 21px; stroke-width: 1.6; }
+.tile img { display: block; width: 82%; height: 82%; object-fit: contain; border-radius: 4px; }
 .tile.big { width: 60px; height: 60px; border-radius: 16px; background: var(--sel); color: var(--accent-text); }
 .tile.big .i { width: 30px; height: 30px; }
-.tile[data-game="minecraft"], .tile[data-game="terraria"] { background: var(--ok-soft); color: var(--ok); }
-.tile[data-game="valheim"] { background: var(--bad-soft); color: var(--bad); }
-.tile[data-game="factorio"] { background: var(--warn-soft); color: var(--warn); }
-.tile[data-game="luanti"] { background: var(--sel); color: var(--accent-text); }
 .notice { padding: 10px 14px; flex-shrink: 0; display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; border-radius: 10px; background: var(--sel); color: var(--accent-text); font-size: 13px; }
 .notice > .grow { flex-basis: 200px; overflow-wrap: anywhere; }
 .notice p { color: var(--text); }
@@ -171,7 +171,7 @@ progress::-moz-progress-bar { background: var(--accent); }
 .two { flex: 1 0 auto; display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 14px; align-items: start; }
 .two > .card { display: flex; flex-direction: column; }
 .fill { align-items: stretch; }
-.toast { position: fixed; z-index: 20; left: 50%; bottom: 20px; transform: translateX(-50%); width: max-content; max-width: min(480px, calc(100vw - 24px)); padding: 10px 16px; border-radius: 10px; background: var(--text); color: var(--bg); font-weight: 500; overflow-wrap: anywhere; pointer-events: none; }
+.toast { position: fixed; z-index: 20; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom)); transform: translateX(-50%); width: max-content; max-width: min(480px, calc(100vw - 24px)); padding: 10px 16px; border-radius: 10px; background: var(--text); color: var(--bg); font-weight: 500; overflow-wrap: anywhere; pointer-events: none; }
 
 /* Tables */
 .tbl { width: 100%; border-collapse: separate; border-spacing: 0; }
@@ -185,6 +185,7 @@ progress::-moz-progress-bar { background: var(--accent); }
 /* Many rows have Start: outlined, so that the page keeps one filled button. */
 .tbl .btn.primary, .tbl .btn.primary:hover:not([aria-disabled="true"]) { background: var(--card); border-color: var(--accent); color: var(--accent-text); filter: none; }
 .none { color: var(--muted); }
+.none progress { visibility: hidden; }
 .unit { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); } /* shown when the rows are stacked */
 .t-servers { table-layout: fixed; }
 .t-servers th:nth-child(2) { width: 130px; }
@@ -195,20 +196,22 @@ progress::-moz-progress-bar { background: var(--accent); }
 .t-servers th:nth-child(7) { width: 108px; }
 .t-servers th:nth-child(8) { width: 112px; }
 .t-servers td { position: relative; }
-.t-servers .c-name > * { vertical-align: middle; }
-.t-servers .c-name > .tile { float: left; margin-right: 12px; }
-.t-servers .c-name > div { overflow: hidden; }
-.t-servers .c-name a { display: block; font-weight: 600; color: var(--text); text-decoration: none; overflow-wrap: anywhere; line-height: 18px; }
-.t-servers .c-name a:hover { text-decoration: underline; }
-.t-servers .c-name a:focus-visible { outline-offset: -2px; }
-.t-servers .c-name small { display: block; }
+.open { min-height: 44px; display: flex; align-items: center; gap: 12px; color: var(--text); text-decoration: none; border-radius: 8px; }
+.open:focus-visible { outline-offset: -1px; }
+.who { min-width: 0; unicode-bidi: isolate; }
+.who b, .who small { display: block; line-height: 18px; overflow-wrap: anywhere; }
+.who b { font-weight: 600; }
+.open:hover b { text-decoration: underline; }
+.gname { display: inline-block; } /* goes to the next line whole */
+.st, .sl { display: none; } /* state and slash of the stacked rows */
 .port { display: block; line-height: 18px; }
 .c-load { white-space: nowrap; }
 .c-load progress { margin-top: 5px; }
 .t-files td { height: 42px; }
 .t-files .c-name { overflow-wrap: anywhere; }
-.t-files .c-name .i { margin-right: 10px; vertical-align: -4px; color: var(--muted); }
-.t-files .c-name .link, .t-files .c-name span { display: inline; }
+.fname { display: flex; align-items: center; gap: 10px; }
+.fname .i { color: var(--muted); }
+.fname > :last-child { min-width: 0; }
 .t-files .c-size, .t-files .c-date { white-space: nowrap; color: var(--muted); }
 .t-files tr[aria-current] td { background: var(--sel); }
 .t-files .btn.icon { min-height: 32px; width: 32px; border-color: transparent; background: transparent; }
@@ -232,15 +235,30 @@ progress::-moz-progress-bar { background: var(--accent); }
 @keyframes pulse { to { opacity: 0.45; } }
 
 /* Add server */
-.catalog { flex: 1 0 auto; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; align-content: start; }
-.game { padding: 16px; display: flex; flex-direction: column; align-items: flex-start; gap: 10px; }
-.game > p { padding: 0; }
-.game > .btn { margin-top: auto; }
-.gamehead { display: flex; align-items: center; gap: 12px; }
+.catalog { display: grid; grid-template-columns: repeat(auto-fill, 150px); gap: 12px; align-content: start; justify-content: start; }
+.game { padding: 10px 8px; display: flex; flex-direction: column; align-items: center; gap: 7px; text-align: center; }
+.game h2 { font-size: 14px; line-height: 20px; }
+.game .tile { width: 48px; height: 48px; border-radius: 12px; }
+.game .tile .i { width: 28px; height: 28px; }
+.gametext { min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 5px; }
+.gametext .chips { justify-content: center; }
+.game > .btn { min-height: 34px; margin-top: auto; padding: 4px 16px; }
 .game[data-off] { background: transparent; border-style: dashed; }
-.game[data-off] .tile { background: var(--chip); color: var(--muted); }
-.game[data-off] h2, .game[data-off] > p { color: var(--muted); }
-.game[data-off] > .reason { color: var(--warn); font-weight: 500; }
+.game[data-off] .tile { background: var(--chip); color: var(--muted); filter: grayscale(1); }
+.game[data-off] h2 { color: var(--muted); }
+.game > .reason, .game .reason { padding: 0; color: var(--warn); font-size: 13px; line-height: 17px; font-weight: 500; }
+
+/* Extra cards: only in large windows, see the end of the file. */
+.stack2 { flex: 1 0 auto; display: flex; flex-direction: column; }
+.more, .settings > .extra, .trend, .settings > .trend { display: none; }
+.steps ol { padding: 0 16px 8px; counter-reset: step; }
+.steps li { min-height: 44px; padding: 8px 0; display: flex; align-items: center; gap: 12px; counter-increment: step; border-top: 1px solid var(--line); }
+.steps li::before { content: counter(step); width: 26px; height: 26px; flex-shrink: 0; border-radius: 50%; background: var(--sel); color: var(--accent-text); font-weight: 600; line-height: 26px; text-align: center; }
+.portcol { width: 92px; flex-shrink: 0; }
+.void { flex: 1 0 auto; display: flex; }
+.plists { min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+.plists > .card > .help { padding-bottom: 0; }
+.plists:not([data-list="whitelist"]) > [data-key="whitelist"], .plists:not([data-list="ops"]) > [data-key="ops"], .plists:not([data-list="bans"]) > [data-key="bans"] { display: none; }
 .scriptcard { display: flex; flex-direction: column; }
 pre.code { margin: 0; padding: 12px 16px; flex: 1 1 auto; border-top: 1px solid var(--line); border-radius: 0 0 11px 11px; background: var(--code); line-height: 1.6; white-space: pre-wrap; overflow: auto; overflow-wrap: anywhere; }
 .consent { padding: 10px 16px; flex-shrink: 0; display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px 14px; }
@@ -293,17 +311,20 @@ textarea.code:read-only { color: var(--muted); }
 
 /* Settings */
 .settings { flex: 1 0 auto; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; align-content: start; }
-.settings > .card { display: flex; flex-direction: column; }
+.settings > .card:not(.extra, .trend) { display: flex; flex-direction: column; }
 .settings .bar { width: 100%; }
 .dangerzone { border-color: var(--bad); }
 .name { font-weight: 600; overflow-wrap: anywhere; }
 
 /* Dialog */
-.dialog { width: min(480px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); padding: 0; border: 1px solid var(--line); border-radius: 14px; background: var(--card); color: var(--text); overflow: auto; }
+.dialog { width: min(480px, calc(100vw - 24px)); max-height: calc(100dvh - 24px - env(safe-area-inset-top)); padding: 0; border: 1px solid var(--line); border-radius: 14px; background: var(--card); color: var(--text); overflow: hidden; }
+.dialog[open], .dialog form { display: flex; flex-direction: column; min-height: 0; }
 .dialog::backdrop { background: rgba(8, 10, 14, 0.55); }
 .dialog h2 { padding: 18px 20px 8px; font-size: 17px; overflow-wrap: anywhere; }
-.dlgbody { padding: 0 20px; display: flex; flex-direction: column; gap: 12px; }
-.dlgbar { position: sticky; bottom: 0; padding: 16px 20px; display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 10px; background: var(--card); }
+.dlgbody { padding: 4px 20px 6px; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 12px; }
+.dlgbody > * { flex-shrink: 0; }
+.dlgbody :is(input, a) { scroll-margin: 10px; } /* the focus ring stays in view */
+.dlgbar { flex-shrink: 0; padding: 12px 20px 16px; display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 10px; background: var(--card); }
 .quote { padding: 8px 10px; border-radius: 8px; background: var(--chip); font-weight: 600; overflow-wrap: anywhere; user-select: text; }
 .demolist { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 12px; }
 .demolist a { display: flex; align-items: center; min-height: 32px; }
@@ -332,7 +353,18 @@ textarea.code:read-only { color: var(--muted); }
   .people .grow { flex-basis: 140px; }
 }
 
-@media (min-width: 821px) and (max-width: 959.98px) { .t-servers .tile { display: none; } } /* the room goes to the name */
+/* The state goes next to the game, the room to the name. */
+@media (min-width: 821px) and (max-width: 959.98px) {
+  .t-servers th:nth-child(2), .t-servers .c-state { display: none; }
+}
+@media (max-width: 959.98px) {
+  .st { display: inline; font-weight: 600; color: var(--muted); }
+  .st::before { content: "\25CF\00A0"; }
+  .st::after { content: "\00A0\00B7\0020"; color: var(--muted); }
+  .st[data-status="running"] { color: var(--ok); }
+  .st[data-status="crashed"] { color: var(--bad); }
+  .st[data-status="installing"], .st[data-status="starting"], .st[data-status="stopping"] { color: var(--accent-text); }
+}
 @media (min-width: 821px) and (max-width: 1099.98px) and (pointer: coarse), (min-width: 821px) and (max-width: 1099.98px) and (max-height: 480px) { .t-servers th:nth-child(8) { width: 120px; } }
 
 /* ---------- 820 and less: one column ---------- */
@@ -346,6 +378,13 @@ textarea.code:read-only { color: var(--muted); }
   .two, .consolepage { grid-template-columns: minmax(0, 1fr); gap: 12px; align-content: start; }
   .two { flex: none; }
   .consolepage { grid-template-rows: 1fr auto; }
+  /* A card becomes a line: logo, name and tags, button. */
+  .catalog { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .game { padding: 8px 12px; flex-direction: row; gap: 12px; text-align: left; }
+  .game .tile { width: 44px; height: 44px; border-radius: 10px; }
+  .gametext { flex: 1 1 0; align-items: flex-start; gap: 3px; }
+  .gametext .chips { justify-content: flex-start; }
+  .game > .btn { margin: 0; }
   .strip { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 0; }
   .fact:nth-child(odd) { border-left: 0; }
   .stats dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 20px; }
@@ -362,16 +401,25 @@ textarea.code:read-only { color: var(--muted); }
   .c-load div, .c-load small { display: inline; }
   .port { display: inline; }
   .port + .port::before { content: ", "; }
-  .t-servers .none:not(.c-state) { display: none; }
-  .t-servers td:not(.c-name, .c-act) { font-size: 13px; }
-  .t-servers .c-name { flex: 1 1 100%; min-height: 44px; }
-  .t-servers tr:has(.acts > *) .c-name { padding-right: 56px; }
-  .t-servers tr:has(.acts > * + *) .c-name { padding-right: 108px; }
-  .t-servers .c-act { position: absolute; top: 12px; right: 14px; } /* last in the DOM, on the first line: the only other target is the name */
+  /* Two levels: name, state, game and actions, then five small columns. */
+  .t-servers tr { display: grid; grid-template-columns: minmax(0, 0.8fr) minmax(0, 1fr) minmax(0, 0.8fr) minmax(0, 1.05fr) minmax(0, 1.1fr); gap: 8px 6px; align-items: start; }
+  .t-servers .c-name { grid-area: 1 / 1 / 2 / -1; }
+  .t-servers .c-state { display: none; } /* written in the name cell, before the game */
+  .t-servers .c-act { grid-area: 1 / 1 / 2 / -1; justify-self: end; } /* last in the DOM: the only other target of the row is the name, before it */
+  .t-servers tr:has(.acts > *) .c-name { padding-right: 52px; }
+  .t-servers tr:has(.acts > * + *) .c-name { padding-right: 100px; }
+  .t-servers .acts { gap: 4px; }
+  .t-servers td:not(.c-name, .c-act) { grid-row: 2; font-size: 12px; line-height: 16px; }
+  .t-servers .unit { display: block; font-size: 11px; color: var(--muted); }
+  .t-servers .port { display: block; line-height: 16px; }
+  .t-servers .port::before { content: none; }
+  .t-servers td small { font-size: inherit; }
+  .t-servers .c-load small { display: inline; }
+  .of { display: none; }
+  .sl { display: inline; }
   .t-files tr { padding: 6px 14px; gap: 0 12px; }
   .t-files .c-name { flex: 1 1 100%; }
   .t-files tr:has(.btn) .c-name { padding-right: 100px; }
-  .t-files .c-name .link { min-height: 32px; }
   .t-files .c-size, .t-files .c-date { font-size: 13px; padding-left: 28px; }
   .t-files .c-date { padding-left: 0; }
   .t-files tr { min-height: 60px; align-content: center; }
@@ -385,7 +433,9 @@ textarea.code:read-only { color: var(--muted); }
 /* ---------- Bottom bar: phone and portrait tablet ---------- */
 @media (max-width: 559.98px), (max-width: 820.98px) and (min-height: 480.02px) {
   .app { flex-direction: column; }
-  .side { order: 2; width: 100%; padding: 4px calc(8px + env(safe-area-inset-right)) max(6px, env(safe-area-inset-bottom)) calc(8px + env(safe-area-inset-left)); flex-direction: row; border-right: 0; border-top: 1px solid var(--line); overflow: visible; }
+  .app { padding-bottom: 0; }
+  .side .skip { display: none; }
+  .side { width: 100%; padding: 4px calc(8px + env(safe-area-inset-right)) max(6px, env(safe-area-inset-bottom)) calc(8px + env(safe-area-inset-left)); flex-direction: row; border-right: 0; border-top: 1px solid var(--line); overflow: visible; }
   .side a, .side button { flex: 1 1 0; min-height: 48px; }
   .side .demo { margin-top: 0; }
   .main { min-height: 0; padding-left: env(safe-area-inset-left); }
@@ -395,14 +445,13 @@ textarea.code:read-only { color: var(--muted); }
 @media (max-width: 559.98px) {
   /* Server page: name on the first line, state and actions under it. */
   .main[data-page="server"] .top { flex-wrap: wrap; position: static; }
-  .main[data-page="server"] .top .tile { display: none; }
-  .main[data-page="server"] .top h1 { flex: 1 1 calc(100% - 56px); }
+  .main[data-page="server"] .top h1 { flex: 1 1 calc(100% - 110px); }
   .main[data-page="server"] .top .acts { margin-left: auto; }
   .main[data-page="server"] .tabs { position: sticky; top: 0; z-index: 6; background: var(--bg); }
   .tabs button { padding: 0 5px; font-size: 13px; }
-  .catalog, .settings, .fields:not(.res) { grid-template-columns: minmax(0, 1fr); }
+  .settings, .fields:not(.res) { grid-template-columns: minmax(0, 1fr); }
   .fields { gap: 14px; }
-  .bar .btn, .game > .btn { width: 100%; }
+  .bar .btn { width: 100%; }
   .logwrap { min-height: clamp(180px, calc(100vh - 330px), 420px); } /* the command stays in view */
   .bar .help { flex-basis: 100%; }
   .consent > .btn, .consent > .acts { width: 100%; }
@@ -422,6 +471,10 @@ textarea.code:read-only { color: var(--muted); }
 }
 
 @media (max-width: 359.98px) {
+  .t-servers .open { gap: 8px; align-items: flex-start; }
+  .t-servers .tile { width: 28px; height: 28px; }
+  .chips .chip { padding: 2px 6px; }
+  .t-servers .c-ports small { display: none; } /* TCP or UDP: in the Ports tab */
   .tabs { padding: 0 2px; }
   .tabs button { padding: 0 3px; font-size: 12.5px; }
   .stats dl { grid-template-columns: minmax(0, 1fr); }
@@ -438,12 +491,13 @@ textarea.code:read-only { color: var(--muted); }
 }
 
 /* ---------- A finger: targets of 44 px, fields of 16 px (else iOS zooms) ---------- */
-@media (max-width: 820.98px), (max-width: 1099.98px) and (pointer: coarse), (min-width: 560px) and (max-height: 480px) {
-  .btn, .btn.sm, .seg button, .t-files .btn.icon { min-height: 44px; }
+@media (max-width: 820.98px), (pointer: coarse), (min-width: 560px) and (max-height: 480px) {
+  .btn, .btn.sm, .game > .btn, .seg button, .t-files .btn.icon { min-height: 44px; }
   .btn.icon, .t-files .btn.icon { width: 44px; }
   .input { height: 44px; font-size: 16px; }
   textarea.code { font-size: 16px; }
   .tabs button { height: 46px; min-width: 44px; }
+  .unitsel { flex-basis: 84px !important; }
   .check { min-height: 44px; align-items: center; }
   .check input { width: 24px; height: 24px; }
   .t-files .c-name .link, .crumbs .link, .demolist a { min-height: 44px; min-width: 44px; }
@@ -451,18 +505,28 @@ textarea.code:read-only { color: var(--muted); }
   .crumbs li + li::before { flex-shrink: 0; }
 }
 
+@media (min-width: 1100px) and (pointer: coarse) { .t-servers th:nth-child(8) { width: 126px; } }
+
 /* ---------- From 1100: the page never scrolls, each long part scrolls in its frame ---------- */
 @media (min-width: 1100px) and (min-height: 480.02px) {
   .main { overflow: hidden; }
   .content { flex: 1 1 0; min-height: 0; overflow: hidden; }
   .content > .empty { overflow: auto; }
-  .frame { min-height: 0; max-height: 100%; overflow: auto; overscroll-behavior: contain; }
-  .overview, .two, .consolepage, .files, .config, .cfgpanes, .settings, .catalog { flex: 1 1 0; min-height: 0; grid-template-rows: minmax(0, 1fr); }
-  .two > .card { min-height: 0; max-height: 100%; overflow: auto; }
+  .frame { min-height: 0; overflow: auto; overscroll-behavior: contain; }
+  .stack2, .overview, .two, .consolepage, .files, .config, .cfgpanes, .settings { flex: 1 1 0; min-height: 0; grid-template-rows: minmax(0, 1fr); }
+  .stack2 { display: grid; }
+  .overview > .frame { max-height: 100%; }
+  .two > .card, .plists > .card { min-height: 0; max-height: 100%; overflow: auto; }
+  .plists { max-height: 100%; min-height: 0; }
   .two > .scriptcard { overflow: hidden; }
+  .two > .void { height: 100%; }
   pre.code { min-height: 0; }
-  .catalog, .settings { grid-template-rows: none; overflow: auto; margin: -4px; padding: 4px; }
-  .catalog { grid-template-columns: repeat(3, minmax(0, 1fr)); align-content: stretch; }
+  .catalog { overflow: auto; }
+  .settings { grid-template-rows: none; overflow: auto; }
+  /* Ports and Add server have room for its help at every framed size. */
+  .catalog { grid-template-columns: repeat(6, minmax(0, 180px)); }
+  .always { gap: 14px; grid-template-rows: minmax(0, auto) minmax(120px, 1fr); }
+  .always > .more { min-height: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: minmax(0, 1fr); gap: 14px; }
   .logwrap { min-height: 0; }
   .stats { min-height: 0; overflow: auto; }
   .browser, .editor, .pane-raw { min-height: 0; overflow: hidden; }
@@ -470,24 +534,30 @@ textarea.code:read-only { color: var(--muted); }
   textarea.code { min-height: 0; }
   .cfgform .fields { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
+/* The four cards of Settings fit in the default window. */
+@media (min-width: 1100px) and (max-width: 1399.98px) and (min-height: 480.02px) and (max-height: 699.98px) {
+  .settings { gap: 12px; }
+  .settings .cardhead { min-height: 40px; padding-top: 6px; padding-bottom: 4px; }
+  .settings .bar { padding-bottom: 12px; }
+  .settings .res { row-gap: 10px; padding-bottom: 8px; }
+}
 
 /* ---------- Taller: the main parts take the height ---------- */
 @media (min-width: 1100px) and (min-height: 700px) {
-  .t-servers td { height: clamp(56px, 8.4vh, 92px); }
+  .t-servers td { height: clamp(56px, 8.4vh, 96px); }
   .t-files td { height: 46px; }
   .strip { padding: 16px 0; }
   .fact dd { font-size: 20px; }
-  .catalog { max-height: 720px; }
-  .two.fill:not(.review) { flex: 0 1 auto; } /* a short form ends with its fields */
-  .graph { flex: 1 1 0; max-height: 180px; grid-template-rows: auto minmax(0, 1fr); }
+  .graph { flex: 1 1 0; max-height: 260px; grid-template-rows: auto minmax(0, 1fr); }
   .spark { height: 100%; min-height: 44px; }
-  .settings { align-content: start; }
 }
 
-/* ---------- Large window: a third zone, bigger parts ---------- */
+/* ---------- Large window: more columns ---------- */
 @media (min-width: 1400px) and (min-height: 480.02px) {
-  .overview { grid-template-columns: minmax(0, 1fr) 320px; }
-  .wide { min-height: 0; max-height: 100%; display: flex; flex-direction: column; gap: 14px; }
+  .overview { grid-template-columns: minmax(0, 1fr) 320px; align-items: stretch; }
+  .overview > .frame { align-self: start; }
+  .wide { min-height: 0; display: flex; flex-direction: column; gap: 14px; }
+  .wide > .frame { flex: 1 1 0; }
   .consolepage { grid-template-columns: minmax(0, 1fr) 320px; }
   .files, .cfgpanes { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
   .files > .pick { display: flex; align-items: center; justify-content: center; border-style: dashed; background: transparent; color: var(--muted); }
@@ -497,8 +567,45 @@ textarea.code:read-only { color: var(--muted); }
   .config[data-view] .pane-form { display: block; }
   .cfgseg { display: none; }
   .cfgform .fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .game { padding: 22px; gap: 14px; }
+  .catalog { grid-template-columns: repeat(auto-fill, 180px); } /* more columns, never wider cards */
   .fields { gap: 18px; }
+  .settings { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .settings > .extra { display: flex; flex-direction: column; min-height: 0; }
+  .extra > .card { flex: 1 1 0; }
+  /* The three lists of players side by side, as high as the window. */
+  .players { grid-template-columns: minmax(0, 1fr) minmax(0, 1.9fr); align-items: stretch; }
+  .plists[data-list] { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+  .plists[data-list] > .card[data-key] { display: block; }
+  .plists .segrow { display: none; }
+}
+/* And the height: a second row of useful cards takes what is left. */
+@media (min-width: 1400px) and (min-height: 700px) {
+  .stack2 { gap: 14px; grid-template-rows: minmax(0, auto) minmax(200px, 1fr); }
+  .players ~ .more { grid-template-columns: minmax(0, 1fr) minmax(0, 1.9fr); }
+  .players ~ .more .trend { grid-template-columns: minmax(0, 1fr); }
+  /* Resources, Update, About / Backups, Delete, Limits / graphs under the first two. */
+  .settings { grid-template-rows: auto auto minmax(130px, 1fr); }
+  .settings > .extra:nth-last-child(2) { grid-area: 2 / 3 / 4 / 4; }
+  .settings > .trend { grid-area: 3 / 1 / 4 / 3; }
+  .stack2 > .two { align-items: stretch; }
+  .more { min-height: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: minmax(0, 1fr); gap: 14px; }
+  .steps { display: flex; flex-direction: column; }
+  .steps ol { flex: 1 0 auto; display: flex; flex-direction: column; }
+  .steps li { flex: 1 0 auto; max-height: 110px; }
+  .overview { grid-template-rows: minmax(0, auto) minmax(140px, 1fr); }
+  .overview > .frame { max-height: 100%; }
+  .trend, .settings > .trend { min-height: 0; padding: 12px 16px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; }
+  .trend > div { min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 4px; }
+  .plot { position: relative; flex: 1 1 0; min-height: 0; border-top: 1px dashed var(--line); }
+  .plot .spark { position: absolute; inset: 0; min-height: 0; }
+  .plot .help { position: absolute; top: 2px; right: 0; font-size: 12px; }
+  .wide { grid-area: 1 / 2 / 3 / 3; }
+}
+
+.choose > .trend { display: none; }
+@media (min-width: 1400px) and (min-height: 860px) { /* the graphs of the NAS take what the lists leave */
+  .choose { grid-template-rows: auto minmax(200px, auto) minmax(140px, 1fr); }
+  .choose > .trend { display: grid; }
 }
 
 /* ---------- 1600 px of content at most, in the middle ---------- */
@@ -513,11 +620,29 @@ textarea.code:read-only { color: var(--muted); }
   .tile { width: 42px; height: 42px; }
 }
 
-/* ---------- Very tall: pages in the middle ---------- */
+@media (min-width: 1700px) and (min-height: 860px) and (pointer: fine) {
+  .input { height: 42px; }
+  .btn:not(.sm, .icon) { min-height: 42px; }
+  .game > .btn { min-height: 36px; }
+}
+@media (min-width: 1700px) and (min-height: 860px) {
+  .fields { gap: 24px; }
+  .cardhead { min-height: 54px; }
+  .plain li, .steps li { min-height: 54px; }
+  .pairs > div { padding: 10px 0; }
+}
+
+/* ---------- Very tall: bigger again, and what stays compact goes to the middle ---------- */
+@media (min-width: 1700px) and (min-height: 1200px) {
+  body { font-size: 16px; }
+  .help, .error, .fact dt, .notice { font-size: 14px; line-height: 20px; }
+  .input { height: 46px; }
+  .fields { gap: 30px; }
+  .plain li, .steps li { min-height: 66px; }
+  .steps li { max-height: 130px; }
+  .t-servers td { height: 104px; }
+  .t-files td { height: 54px; }
+}
 @media (min-width: 1100px) and (min-height: 1200px) {
-  .content { justify-content: center; }
-  .overview { flex: 0 1 auto; }
-  .consolepage, .files, .config { max-height: 1040px; }
-  .two, .settings { flex: 0 1 auto; }
-  .two.fill { min-height: 560px; }
+  .stack2, .settings { margin-block: auto; max-height: 1180px; }
 }
