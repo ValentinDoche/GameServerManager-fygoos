@@ -1,0 +1,57 @@
+name: Test
+
+# Checks of a change before it is merged: the code, then the package built and
+# run on x86-64. ARM64 and FygoOS itself are tested by the release workflow.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/go.mod
+          check-latest: true
+          cache: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      - name: Vet and test
+        working-directory: src
+        run: go vet ./... && go test ./...
+
+      - name: Known vulnerabilities
+        working-directory: src
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
+      - name: Lint
+        run: |
+          if grep -rlI $'\r' package build.sh tests tools; then echo "CRLF line endings found"; exit 1; fi
+          shellcheck -S error package/cmd/* build.sh tests/*.sh
+          go vet tests/fake/main.go
+          for f in package/wizard/* package/config/* package/app/ui/config; do
+            python -I -m json.tool "$f" > /dev/null || { echo "Invalid JSON: $f"; exit 1; }
+          done
+
+      - name: Build
+        run: bash build.sh
+
+      # As a user, the scripts. As root, in a sandbox, the users, the rights, the
+      # deletion and the programs of the package, with the Docker of the runner.
+      - name: Integration test
+        run: |
+          CGO_ENABLED=0 go build -o "$RUNNER_TEMP/fake" tests/fake/main.go
+          bash tests/integration.sh dist/gameservermanager.fpk "$RUNNER_TEMP/fake"
+          sudo GSM_TEST_DOCKER=1 bash tests/integration.sh dist/gameservermanager.fpk "$RUNNER_TEMP/fake"
