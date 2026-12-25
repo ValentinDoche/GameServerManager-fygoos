@@ -177,6 +177,13 @@ Added from the opinions: check `Origin` on changes (CSRF), show game output as t
 
 What would change their mind: the OS purging containers at its updates; the official store becoming a goal (root is refused there); the broker not staying small; share permissions forcing root containers.
 
+## Read on the test NAS after the base was written (2026-12-25, read-only)
+
+- **V** A `run-as: root` app still gets a package user: the root apps installed there each have one, with an ACL on their app and data folders.
+- **V** The shared folder of the one root app that has a share belongs to its package user, mode 0700, not to root. Its `resource` file gives that user `rw` on the share; ours declares no `permission`, so the owner of ours is not known.
+- **V** `/vol1` and `/vol1/@appshare` are owned by root with mode 000, and yet an admin account without root lists them: access to the volumes does not follow the plain Unix rights. **S** FygoOS adds its own access rule for its accounts and package users.
+- Consequences, both to settle on a real FygoOS before anything else: the broker refuses a shared folder that is not owned by root, so it may refuse to start; and the web server and the games run under numbers that belong to no account, which that access rule may not let through to the volume.
+
 ## To verify before V1 (needs a FygoOS VM or the owner's test NAS)
 
 1. Dropping privileges at launch under `run-as: root`, and the broker's socket rights.
