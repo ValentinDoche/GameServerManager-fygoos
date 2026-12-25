@@ -110,6 +110,10 @@ Every image in `docs/screenshots/` is taken on FygoOS and renewed by each releas
 - Issues of the other repos are not handled here. A need found for another repo may be opened as an issue in that repo; its discussion, implementation and release belong to that repo.
 - Cause outside this repo: when a bug or a vulnerability has its cause outside this repo (a game server, an image, a dependency, the gateway, FygoOS), explain it to the owner and wait for the answer before starting a workaround here. Analysis may start at once, implementation may not. Give: where the cause is, what is proven and what is not, and the options (work around it here, report it upstream, change the configuration, do nothing).
 
+## Decided by the owner
+
+- 2026-12-25: when a server is created, the user sets its CPU, memory and storage. Why: asked by the owner. CPU and memory are container limits; how the storage limit is enforced (real quota or watch) is in "Open decisions".
+
 ## Open decisions
 
 Not validated by the owner. Each line: the option taken for now, why, and what a change of mind would cost. Details and sources in `docs/ARCHITECTURE.md`.
@@ -122,6 +126,7 @@ Decided by the Lead while the owner was away (2026-12-25), after three independe
 - **Multi-user (question 4)**: V1 is for FygoOS administrators only, no accounts of our own; `owner_uid`, a rights table (view, console, files, power, admin) and an audit log are in the data model from the start. Cost of a change: rights per user in V1 means UI and tests for each right, not a redesign.
 - **ARM64 (question 5)**: x86-64 only games are shown greyed out with the reason and refused on the server side; no emulation. Cost of a change: an experimental box64 image can be added later without touching the rest.
 - **Storage (question 6)**: server files and backups in a shared folder visible in Files, settings and secrets in the private folder, no Docker volumes; uninstall keeps the worlds unless the delete option is ticked. One dev of three wanted the server folders private (untrusted code writes there). Cost of a change: moving the folders is easy before V1, a migration after.
+- **Storage limit per server**: a watch on the folder size that stops the server at the limit, everywhere; a real quota (ext4 project quota, btrfs qgroup) set by the broker where the volume allows it, after a test on FygoOS. The UI says which one applies. Cost of a change: none for the user, the limit is the same field.
 - **V1 games**: Minecraft Java (Paper), Terraria (TShock), Factorio 2.1+, Mindustry, Valheim (x86-64 only). Licenses to read again game by game before shipping.
 - **Names**: `appname=gameservermanager`, `display_name=Game Server Manager`, Go package `gsm`, shared folder `GameServers`. Cost of a change: nothing before the first release, a reinstall after (the appname is the identity of the package).
 - **Port**: no TCP port in V1 (window only), so no `wizard/config`. Why: the port carries no identity. Cost of a change: small, the gateway already does it.

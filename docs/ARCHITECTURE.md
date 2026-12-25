@@ -72,7 +72,7 @@ How the app reaches the socket:
 Every server container: non-root uid:gid, `cap-drop ALL`, `no-new-privileges`, read-only root where the game allows it, tmpfs `/tmp`, PID, memory and CPU limits, one mount (the server's folder), only the declared ports published, never `privileged`, host network, devices or the Docker socket. The install container (root inside, as eggs need) is short-lived, limited, sees only the server's folder and no secret.
 
 Limits of this isolation, to say plainly in the UI and README:
-- Disk: no quota without root work on the volume. A watch with a free-space threshold and a clean stop, not a hard limit.
+- Disk: the owner asked for a storage limit chosen at creation, with CPU and memory. CPU and memory are hard limits of the container. For disk, Docker has no size limit on a bind mount. Two levels: a watch on the folder size that stops the server cleanly at the limit (works everywhere, not a guarantee: a server can overshoot between two measures), and a real quota set by the root broker where the volume allows it. **V** the hard disk volume of the test NAS is ext4 mounted with `prjquota`; **S** project quotas (ext4) and qgroups on a subvolume per server (btrfs) can be driven by the broker. To test in a FygoOS VM. The UI says which of the two a server has.
 - Network: a container can reach the LAN and the NAS's own services by default. Blocking it needs firewall rules owned by the broker. To study before any import of third-party definitions.
 
 Lifecycle:
@@ -137,6 +137,7 @@ Risk: a flaw in the broker gives root on the NAS. It must stay small and be revi
 | V1 | Later |
 |---|---|
 | Install, start, stop, restart, update, delete | Scheduled tasks |
+| CPU, memory and storage chosen at creation, changed later in the server's settings | |
 | Live console, history, commands | Mods and plugins |
 | Files inside the server's folder | Notifications |
 | Easy config form and raw editor | CPU and RAM charts (V1 shows current values only) |
