@@ -210,6 +210,22 @@ B "shell in a variable" '{"name":"B","template":"openttd","variables":{"SERVER_N
 W2=$(win DELETE "/api/servers/$A"); has "delete while running" "$W2" '"must_stop"'
 has "nothing changed" "$(state "$A")" running
 
+step "a folder that was replaced is never mounted"
+win POST "/api/servers/$A/stop" >/dev/null
+wait_state "$A" stopped 40
+mkdir "$T/target" && mv "$SERVERS" "$SERVERS.old" && mkdir "$SERVERS" && ln -s "$T/target" "$SERVERS/$A"
+has "a link instead of the folder: refused" "$(win POST "/api/servers/$A/start")" '"start_failed"'
+rm "$SERVERS/$A" && mkdir "$SERVERS/$A"
+has "another folder: refused" "$(win POST "/api/servers/$A/start")" '"start_failed"'
+[ -z "$(container "$A")$(ls -A "$T/target" "$SERVERS/$A" | grep -v :)" ] && ok "no container, nothing written there" || bad "it ran"
+grep 'was replaced' "$T/broker.log" | tail -1 | cut -c1-200 | sed 's/^/     /'
+rm -r "$SERVERS" && mv "$SERVERS.old" "$SERVERS"
+chmod 770 "$T/share"
+has "a parent open to a group: refused" "$(win POST "/api/servers/$A/start")" '"start_failed"'
+chmod 711 "$T/share"
+win POST "/api/servers/$A/start" >/dev/null
+wait_state "$A" running 40
+
 step "clean stop, then start from the save"
 win POST "/api/servers/$A/stop" >/dev/null
 wait_state "$A" stopped 40
