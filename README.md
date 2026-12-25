@@ -58,9 +58,9 @@ Whoever can talk to Docker can do anything on the machine, so the app keeps this
 
 - **The broker** runs as root. It is the only one that talks to Docker, and it offers a short list of actions on our own containers.
 - **The web server**, which you see in the window, runs as a user without rights (number 2000005190). It never sees the Docker socket and cannot write to the program, the servers or the settings of the broker.
-- **The games** run in their containers as a third user (number 2000005191), never as root.
+- **The games** run in their containers each as a user of its own (numbers 2000005191 to 2000005210, one per server, 20 servers at most), never as root.
 
-These two numbers belong to no account of the NAS. The app does not start if one of them is taken.
+These numbers belong to no account of the NAS. The app does not start if one of them is taken.
 
 Logs are in `/var/apps/gameservermanager/var/`: `broker.log`, `server.log` and `scripts.log`.
 
