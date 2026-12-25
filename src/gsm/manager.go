@@ -679,6 +679,9 @@ func (m *Manager) halt(s *server, cid string, before State) error {
 		if err == nil && m.waitExit(s, cid, time.Duration(t.Stop.GraceSeconds)*time.Second) {
 			return nil
 		}
+		if m.ctx.Err() != nil { // the app is closing, the game goes on stopping
+			return fail(CodeStop, m.ctx.Err())
+		}
 		log.Printf("server %s: did not stop on its own command (%v), sending SIGTERM", s.ID, err)
 	}
 	ctx, cancel := context.WithTimeout(m.ctx, killGrace+engineTimeout)

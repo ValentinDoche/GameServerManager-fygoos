@@ -110,7 +110,11 @@ func (f *fakeEngine) Start(_ context.Context, id string) error {
 func (f *fakeEngine) Stop(_ context.Context, id string, _ time.Duration) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.containers[id].exit(143)
+	c := f.containers[id]
+	if c == nil {
+		return errNoContainer
+	}
+	c.exit(143)
 	return nil
 }
 
