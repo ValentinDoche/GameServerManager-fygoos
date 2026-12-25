@@ -6,6 +6,8 @@ import (
 	"sync"
 	"time"
 	"unicode"
+
+	"gameservermanager-fygoos/gsm/wire"
 )
 
 const (
@@ -13,6 +15,7 @@ const (
 	maxLine      = 4 << 10
 	watchBuffer  = 512
 	maxWatchers  = 32 // per server
+	adminPlaces  = 8  // of them, that only admins get
 )
 
 // Line is one line of a console.
@@ -37,7 +40,7 @@ type Console struct {
 func NewConsole() *Console { return &Console{next: 1, watchers: map[chan Line]struct{}{}} }
 
 // Write adds a piece of output and returns the lines it completed.
-func (c *Console) Write(ch Chunk) []string {
+func (c *Console) Write(ch wire.Chunk) []string {
 	i, stream := 0, "stdout"
 	if ch.Stderr {
 		i, stream = 1, "stderr"
@@ -100,10 +103,14 @@ func (c *Console) add(at time.Time, stream, text string) {
 
 // Watch returns the lines after n and a channel with the next ones, closed when
 // the watcher is too slow. ok is false when there are too many watchers.
-func (c *Console) Watch(after uint64) (history []Line, next <-chan Line, stop func(), ok bool) {
+func (c *Console) Watch(after uint64, admin bool) (history []Line, next <-chan Line, stop func(), ok bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if len(c.watchers) >= maxWatchers {
+	places := maxWatchers
+	if !admin {
+		places -= adminPlaces
+	}
+	if len(c.watchers) >= places {
 		return nil, nil, nil, false
 	}
 	for i := range c.lines {

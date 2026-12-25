@@ -1,55 +1,183 @@
-// Command gameservermanager serves Game Server Manager for FygoOS: the FygoOS
-// window (Unix socket) and the port from the package settings, both through
-// gateway-fygoos. PROTOTYPE: one game, thrown away if the architecture changes.
+// Command gameservermanager is Game Server Manager for FygoOS, in two processes:
+// a small broker that runs as root and holds the Docker socket, and the web
+// server of the FygoOS window, which has no rights. See gsm/BROKER.md.
 package main
 
 import (
 	"context"
+	"errors"
 	"flag"
+	"fmt"
 	"log"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
+	"time"
 
 	gateway "github.com/ValentinDoche/gateway-fygoos"
 
 	"gameservermanager-fygoos/gsm"
+	"gameservermanager-fygoos/gsm/broker"
 )
 
+var version = "dev" // set by the build: -ldflags "-X main.version=1.0.0-1"
+
+const usage = `usage: gameservermanager broker|serve|cleanup|version [flags]
+  broker   holds the Docker socket and runs the game servers (root)
+  serve    serves the FygoOS window (an ordinary user)
+  cleanup  stops and removes every container and network of the app (root)`
+
+const dockerSocket = "/var/run/docker.sock"
+
 func main() {
-	socket := flag.String("socket", "app.sock", "Unix socket for the FygoOS gateway")
-	prefix := flag.String("prefix", "/app/gameservermanager", "gateway path prefix")
-	settings := flag.String("settings", "settings", "port settings (port_access=, port=)")
-	data := flag.String("data", "data", "folder for servers.json and the servers")
-	docker := flag.String("docker", "/var/run/docker.sock", "Unix socket of the Docker Engine")
-	gameUID := flag.Int("game-uid", 64200, "UID and GID of the game servers when this program runs as root")
-	socketUIDs := flag.String("socket-uids", "", "UIDs allowed to make changes through the socket, besides root (e.g. 123,456)")
-	dev := flag.Bool("dev", false, "local trials: allow changes through the port on 127.0.0.1 (refused as root)")
-	flag.Parse()
-
-	uids, err := gsm.ParseUIDs(*socketUIDs)
-	if err != nil {
-		log.Fatalf("-socket-uids: %v", err)
-	}
-	access := gsm.NewAccess(gateway.PeerUID, uids)
-	if *dev {
-		if err := access.AllowDev(os.Geteuid()); err != nil {
-			log.Fatalf("-dev: %v", err)
-		}
-		log.Print("-dev: changes are allowed through the port on 127.0.0.1")
-	}
-
-	m, err := gsm.New(gsm.Options{DataDir: *data, Engine: gsm.NewDocker(*docker), GameUID: *gameUID})
-	if err != nil {
-		log.Fatal(err)
+	if len(os.Args) < 2 {
+		fmt.Fprintln(os.Stderr, usage)
+		os.Exit(2)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
-	go m.Run(ctx)
-	err = gateway.Serve(ctx, gsm.Handler(m, *prefix, access), *socket, *settings)
-	stop()
-	m.Close() // the game servers keep running
-	if err != nil {
-		log.Fatal(err)
+	run, known := map[string]func(context.Context, []string) error{
+		"broker": runBroker, "serve": runServe, "cleanup": runCleanup,
+		"version": func(context.Context, []string) error { _, err := fmt.Println(version); return err },
+	}[os.Args[1]]
+	if !known {
+		fmt.Fprintln(os.Stderr, usage)
+		os.Exit(2)
 	}
+	if err := run(ctx, os.Args[2:]); err != nil {
+		log.Fatalf("%s: %v", os.Args[1], err)
+	}
+}
+
+func parse(f *flag.FlagSet, args []string) error {
+	f.Parse(args) //nolint:errcheck // it exits
+	if f.NArg() > 0 {
+		return fmt.Errorf("unexpected %q", f.Arg(0))
+	}
+	return nil
+}
+
+func runBroker(ctx context.Context, args []string) error {
+	f := flag.NewFlagSet("broker", flag.ExitOnError)
+	socket := f.String("socket", "", "Unix socket to make, for the web server only")
+	docker := f.String("docker", dockerSocket, "Unix socket of the Docker Engine")
+	servers := f.String("servers", "", "folder of the servers")
+	state := f.String("state", "", "private folder of the registry")
+	webUID := f.Int("web-uid", 0, "UID of the web server")
+	webGID := f.Int("web-gid", 0, "GID of the web server")
+	gameUID := f.Int("game-uid", 0, "UID of the game servers")
+	gameGID := f.Int("game-gid", 0, "GID of the game servers")
+	if err := parse(f, args); err != nil {
+		return err
+	}
+	if *socket == "" || *servers == "" || *state == "" {
+		return errors.New("-socket, -servers and -state are required")
+	}
+	uids, gids := []int{*webUID, *gameUID}, []int{*webGID, *gameGID}
+	for _, id := range append(uids, gids...) {
+		if id <= 0 {
+			return errors.New("-web-uid, -web-gid, -game-uid and -game-gid are required, and not 0")
+		}
+	}
+	if *webUID == *gameUID || *webGID == *gameGID {
+		return errors.New("the web server and the games need different users and groups")
+	}
+	if os.Geteuid() != 0 {
+		return errors.New("must run as root")
+	}
+	for _, path := range []string{*socket, *servers, *state} {
+		if err := broker.Trusted(path, uids, gids); err != nil {
+			return err
+		}
+	}
+	b, err := broker.New(broker.Options{Servers: *servers, State: *state, GameUID: *gameUID, GameGID: *gameGID, Engine: broker.NewDocker(*docker)})
+	if err != nil {
+		return err
+	}
+	l, err := broker.Listen(*socket, *webUID, *webGID)
+	if err != nil {
+		return err
+	}
+	log.Printf("broker %s: listening on %s", version, *socket)
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	watched := make(chan struct{})
+	go func() { b.Run(ctx); close(watched) }()
+	err = b.Serve(ctx, l)
+	stop()
+	<-watched
+	b.Close() // the game servers keep running
+	return err
+}
+
+func runServe(ctx context.Context, args []string) error {
+	f := flag.NewFlagSet("serve", flag.ExitOnError)
+	socket := f.String("socket", "", "Unix socket for the FygoOS gateway")
+	brokerSocket := f.String("broker", "", "Unix socket of the broker")
+	state := f.String("state", "", "private folder of the web server")
+	prefix := f.String("prefix", "/app/gameservermanager", "gateway path prefix")
+	socketUIDs := f.String("socket-uids", "", "tests: UIDs allowed on the socket, besides root (e.g. 123,456)")
+	dev := f.Bool("dev", false, "local trials: also serve 127.0.0.1, where everybody is an admin")
+	settings := f.String("settings", "", "with -dev: file with the port (port=)")
+	if err := parse(f, args); err != nil {
+		return err
+	}
+	if os.Geteuid() == 0 {
+		return errors.New("refused as root: this process must not have rights")
+	}
+	if *socket == "" || *brokerSocket == "" || *state == "" {
+		return errors.New("-socket, -broker and -state are required")
+	}
+	if !*dev && *settings != "" {
+		return errors.New("-settings needs -dev: there is no port in this version")
+	}
+	uids, err := gsm.ParseUIDs(*socketUIDs)
+	if err != nil {
+		return fmt.Errorf("-socket-uids: %w", err)
+	}
+	access := gsm.NewAccess(gateway.PeerUID, uids)
+	if *dev {
+		if gateway.ReadSettings(*settings).External {
+			return errors.New("-dev: refused with port_access=true")
+		}
+		if err := access.AllowDev(os.Geteuid()); err != nil {
+			return fmt.Errorf("-dev: %w", err)
+		}
+		log.Print("-dev: changes are allowed through the port on 127.0.0.1")
+	} else {
+		// The gateway reads this file for a port: one that can't exist gives none.
+		*settings = filepath.Join(os.DevNull, "none")
+	}
+	m, err := gsm.NewManager(gsm.NewClient(*brokerSocket), *state)
+	if err != nil {
+		return err
+	}
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	watched := make(chan struct{})
+	go func() { m.Run(ctx); close(watched) }()
+	err = gateway.Serve(ctx, gsm.Handler(m, *prefix, access, gsm.NewAudit(*state)), *socket, *settings)
+	stop()
+	<-watched
+	m.Close() // the game servers keep running
+	return err
+}
+
+// runCleanup always succeeds: the removal of the app goes on.
+func runCleanup(ctx context.Context, args []string) error {
+	f := flag.NewFlagSet("cleanup", flag.ExitOnError)
+	docker := f.String("docker", dockerSocket, "Unix socket of the Docker Engine")
+	timeout := f.Duration("timeout", time.Minute, "time to let the servers stop")
+	if err := parse(f, args); err != nil {
+		return err
+	}
+	games, err := broker.Templates()
+	if err == nil {
+		err = broker.Cleanup(ctx, broker.NewDocker(*docker), games, *timeout)
+	}
+	if err != nil {
+		log.Printf("cleanup: %v", err)
+	}
+	return nil
 }

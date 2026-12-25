@@ -1,167 +1,142 @@
 package gsm
 
 import (
-	"bytes"
 	"context"
 	"errors"
-	"fmt"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"gameservermanager-fygoos/gsm/wire"
 )
 
-// fakeEngine is a Docker in memory. Its game says it is ready, answers "ping",
-// dies on "die" and stops on "quit".
-type fakeEngine struct {
-	mu         sync.Mutex
-	down       error
-	images     map[string]bool
-	containers map[string]*fakeContainer
-	removed    []string
-	made       int
-	pullErr    error
-	installRC  int
-	installing chan struct{} // when set, installs last until it is closed
-	deaf       bool          // the game ignores its input
+// fakeBroker is a broker in memory with one game. Its servers are installed at
+// once, say they are ready, answer "ping" and die on "die".
+type fakeBroker struct {
+	mu      sync.Mutex
+	down    error
+	refuse  wire.Code // of the next installations
+	servers map[string]*fakeServer
+	calls   []string
+	made    int
+	quiet   bool // the game does not say it is ready
 }
 
-type fakeContainer struct {
-	Container
-	spec    Spec
-	out     []Chunk
+type fakeServer struct {
+	wire.Server
+	out     []wire.Chunk
 	changed chan struct{}
 }
 
-func newFake() *fakeEngine {
-	return &fakeEngine{images: map[string]bool{}, containers: map[string]*fakeContainer{}}
+func newFake() *fakeBroker { return &fakeBroker{servers: map[string]*fakeServer{}} }
+
+func (s *fakeServer) wake() { close(s.changed); s.changed = make(chan struct{}) }
+
+func (s *fakeServer) say(text string) {
+	s.out = append(s.out, wire.Chunk{Time: time.Now(), Data: []byte(text + "\n")})
+	s.wake()
+	time.Sleep(time.Millisecond) // two lines never have the same time
 }
 
-func (f *fakeEngine) Info(context.Context) (EngineInfo, error) {
+func (s *fakeServer) end(p wire.Phase, code int) { s.Phase, s.ExitCode = p, &code; s.wake() }
+
+func (f *fakeBroker) Runtime(context.Context) (wire.Runtime, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return EngineInfo{Version: "29", Arch: "arm64", CPUs: 4, MemoryMB: 4096}, f.down
+	free := int64(10000)
+	return wire.Runtime{Version: "29", Arch: "arm64", CPUs: 4, MemoryMB: 4096, DiskFree: &free, DiskMode: "watched"}, f.down
 }
 
-func (f *fakeEngine) HasImage(_ context.Context, image string) (bool, error) {
+func (f *fakeBroker) Games(context.Context) ([]wire.Game, error) {
+	g := wire.Game{ID: "game", Name: "The game", Archs: []string{"arm64"}, Memory: wire.Limit{Min: 128, Default: 512}, Disk: wire.Limit{Min: 768, Default: 2048}, CPUs: 1,
+		Variables: []wire.Variable{{Env: "SERVER_NAME", Default: "x", Pattern: "[A-Za-z0-9 -]{1,40}"}},
+		Ports:     []wire.Port{{Env: "SERVER_PORT", Name: "Game", Protos: []string{"tcp"}, Default: 3979}}, Done: "^ready$"}
+	g.Stop.Commands = []string{"save", "quit"}
+	return []wire.Game{g}, g.Compile()
+}
+
+func (f *fakeBroker) Servers(context.Context) ([]wire.Server, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.images[image], f.down
-}
-
-func (f *fakeEngine) Pull(_ context.Context, image string, progress func(done, total int64)) error {
-	if f.pullErr != nil {
-		return f.pullErr
-	}
-	progress(50, 100)
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.images[image] = true
-	return nil
-}
-
-func (f *fakeEngine) Create(_ context.Context, c Spec) (string, error) {
-	if _, err := createBody(c); err != nil {
-		return "", err
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.made++
-	id := fmt.Sprintf("%s-%d", c.Name, f.made)
-	f.containers[id] = &fakeContainer{Container: Container{ID: id, Server: c.Server, Role: c.Role}, spec: c, changed: make(chan struct{})}
-	return id, nil
-}
-
-func (c *fakeContainer) wake() { close(c.changed); c.changed = make(chan struct{}) }
-
-func (c *fakeContainer) say(text string) {
-	c.out = append(c.out, Chunk{Time: time.Now(), Data: []byte(text + "\n")})
-	c.wake()
-}
-
-func (c *fakeContainer) exit(code int) { c.Running, c.ExitCode = false, code; c.wake() }
-
-func (f *fakeEngine) Start(_ context.Context, id string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	c := f.containers[id]
-	c.Running, c.StartedAt = true, time.Now()
-	if c.Role == roleGame {
-		c.say("GSM: server ready")
-		return nil
-	}
-	c.say("unpacking")
-	if f.installing == nil {
-		c.exit(f.installRC)
-		return nil
-	}
-	go func() {
-		<-f.installing
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		if c.Running {
-			c.exit(f.installRC)
-		}
-	}()
-	return nil
-}
-
-func (f *fakeEngine) Stop(_ context.Context, id string, _ time.Duration) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	c := f.containers[id]
-	if c == nil {
-		return errNoContainer
-	}
-	c.exit(143)
-	return nil
-}
-
-func (f *fakeEngine) Remove(_ context.Context, id string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if c := f.containers[id]; c != nil {
-		c.exit(137)
-		delete(f.containers, id)
-		f.removed = append(f.removed, id)
-	}
-	return nil
-}
-
-func (f *fakeEngine) Inspect(_ context.Context, id string) (Container, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if c := f.containers[id]; c != nil {
-		return c.Container, nil
-	}
-	return Container{}, errNoContainer
-}
-
-func (f *fakeEngine) List(context.Context) ([]Container, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	var list []Container
-	for _, c := range f.containers {
-		list = append(list, c.Container)
+	list := []wire.Server{}
+	for _, s := range f.servers {
+		list = append(list, s.Server)
 	}
 	return list, f.down
 }
 
-func (f *fakeEngine) Logs(ctx context.Context, id string, _ time.Time, each func(Chunk)) error {
+func (f *fakeBroker) Install(_ context.Context, id string, q wire.Install) error {
 	f.mu.Lock()
-	c := f.containers[id]
-	if c == nil {
-		f.mu.Unlock()
-		return errNoContainer
+	defer f.mu.Unlock()
+	if f.refuse != "" {
+		return wire.Fail(f.refuse, nil)
 	}
-	for sent := 0; ; {
-		out, running, changed := slices.Clone(c.out[sent:]), c.Running, c.changed
-		f.mu.Unlock()
-		for _, ch := range out {
-			each(ch)
+	f.servers[id] = &fakeServer{Server: wire.Server{ID: id, Install: q, Created: time.Now(), Phase: wire.Stopped, Installed: true}, changed: make(chan struct{})}
+	return nil
+}
+
+func (f *fakeBroker) Do(_ context.Context, id, verb string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, verb)
+	s := f.servers[id]
+	if s == nil {
+		return wire.Fail(wire.CodeNotFound, nil)
+	}
+	switch verb {
+	case "start":
+		if s.Phase == wire.Running {
+			return wire.Fail(wire.CodeWrongState, nil)
 		}
-		sent += len(out)
+		f.made++
+		now := time.Now()
+		s.Phase, s.Container, s.Started, s.ExitCode, s.out = wire.Running, strings.Repeat("c", f.made), &now, nil, nil
+		if !f.quiet {
+			s.say("ready")
+		}
+	case "stop":
+		s.end(wire.Stopped, 0)
+	case "kill":
+		s.end(wire.Stopped, 137)
+	case "remove":
+		if s.Phase == wire.Running {
+			return wire.Fail(wire.CodeMustStop, nil)
+		}
+	case "delete-files":
+		delete(f.servers, id)
+	}
+	return nil
+}
+
+func (f *fakeBroker) Input(_ context.Context, id, line string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	switch line {
+	case "ping":
+		f.servers[id].say("pong")
+	case "die":
+		f.servers[id].end(wire.Crashed, 3)
+	}
+	return nil
+}
+
+func (f *fakeBroker) Logs(ctx context.Context, id string, _ time.Time, each func(string, wire.Chunk) bool) error {
+	f.mu.Lock()
+	s := f.servers[id]
+	if s == nil {
+		f.mu.Unlock()
+		return errors.New("no such server")
+	}
+	container := s.Container
+	for sent := 0; ; {
+		out, running, changed := append([]wire.Chunk{}, s.out...), s.Phase == wire.Running, s.changed
+		f.mu.Unlock()
+		for ; sent < len(out); sent++ {
+			if !each(container, out[sent]) {
+				return nil
+			}
+		}
 		if !running {
 			return nil
 		}
@@ -174,71 +149,23 @@ func (f *fakeEngine) Logs(ctx context.Context, id string, _ time.Time, each func
 	}
 }
 
-func (f *fakeEngine) Wait(_ context.Context, id string) (int, error) {
-	c, err := f.Inspect(context.Background(), id)
-	return c.ExitCode, err
-}
-
-func (f *fakeEngine) Stats(context.Context, string) (float64, int64, error) {
-	return 0.5, 100 << 20, nil
-}
-
-func (f *fakeEngine) Stdin(_ context.Context, id string, data []byte) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	c := f.containers[id]
-	if c == nil || !c.Running {
-		return errors.New("not running")
-	}
-	for line := range bytes.Lines(data) {
-		switch strings.TrimSpace(string(line)) {
-		case "ping":
-			c.say("pong")
-		case "die":
-			c.exit(3)
-			return nil
-		case "quit":
-			if !f.deaf {
-				c.exit(0)
-				return nil
-			}
-		}
-	}
-	return nil
-}
-
-func (f *fakeEngine) game(t *testing.T, server string) Container {
+func startManager(t *testing.T, dir string, f *fakeBroker) (m *Manager, stop func()) {
 	t.Helper()
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	for _, c := range f.containers {
-		if c.Server == server && c.Role == roleGame {
-			return c.Container
-		}
-	}
-	t.Fatal("no game container")
-	return Container{}
-}
-
-func (f *fakeEngine) left() int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return len(f.containers)
-}
-
-func startManager(t *testing.T, dir string, f *fakeEngine) *Manager {
-	t.Helper()
-	m, err := New(Options{DataDir: dir, Engine: f, GameUID: 64200, PortFree: func(PortBinding) bool { return true },
-		DiskFree: func(string) (int64, bool) { return 10000, true }, Measure: 10 * time.Millisecond, Retry: 5 * time.Millisecond})
+	m, err := NewManager(f, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(m.Close)
-	m.Run(t.Context())
-	return m
+	m.poll = 10 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { m.Run(ctx); close(done) }()
+	stop = sync.OnceFunc(func() { cancel(); <-done; m.Close() })
+	t.Cleanup(stop)
+	waitFor(t, "the first answer", func() bool { m.mu.Lock(); defer m.mu.Unlock(); return m.down == nil })
+	return m, stop
 }
 
-func waitFor(t *testing.T, ok func() bool) {
+func waitFor(t *testing.T, what string, ok func() bool) {
 	t.Helper()
 	for range 1000 {
 		if ok() {
@@ -246,35 +173,21 @@ func waitFor(t *testing.T, ok func() bool) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	t.Fatal("waited too long")
+	t.Fatalf("waited too long: %s", what)
 }
 
-func waitState(t *testing.T, m *Manager, id string, want State) (v ServerView) {
+func waitState(t *testing.T, m *Manager, id string, want wire.Phase) (v ServerView) {
 	t.Helper()
-	for range 1000 {
-		if v, _ = m.Server(id); v.State == want {
-			return v
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	t.Fatalf("state %s, want %s (%+v)", v.State, want, v.Error)
+	waitFor(t, string(want), func() bool { v, _ = m.Server(id); return v.State == want })
 	return v
 }
 
-func create(t *testing.T, m *Manager, q CreateRequest) string {
+func newServer(t *testing.T, m *Manager) string {
 	t.Helper()
-	q.Name, q.Template = "Test", "openttd"
-	id, err := m.Create(t.Context(), q)
+	id, err := m.Create(t.Context(), User{UID: 1001}, CreateRequest{Name: "Test", Template: "game"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return id
-}
-
-func newServer(t *testing.T, m *Manager, port int) string {
-	t.Helper()
-	id := create(t, m, CreateRequest{Ports: map[string]int{"SERVER_PORT": port}})
-	waitState(t, m, id, Stopped)
 	return id
 }
 
@@ -283,18 +196,18 @@ func start(t *testing.T, m *Manager, id string) {
 	if err := m.Start(t.Context(), id); err != nil {
 		t.Fatal(err)
 	}
-	waitState(t, m, id, Running)
+	waitState(t, m, id, wire.Running)
 }
 
-func wantCode(t *testing.T, err error, want Code) {
+func wantCode(t *testing.T, err error, want wire.Code) {
 	t.Helper()
-	if err == nil || codeOf(err) != want {
+	if err == nil || wire.CodeOf(err) != want {
 		t.Errorf("got %v, want %s", err, want)
 	}
 }
 
 func texts(c *Console) string {
-	h, _, stop, _ := c.Watch(0)
+	h, _, stop, _ := c.Watch(0, true)
 	defer stop()
 	var b strings.Builder
 	for _, l := range h {

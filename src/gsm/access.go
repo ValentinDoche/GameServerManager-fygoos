@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -77,38 +78,79 @@ func ParseUIDs(list string) ([]uint32, error) {
 	return uids, nil
 }
 
-// canRead reports whether r comes from the FygoOS window, whoever the user is. The
-// console and the settings of a server may hold passwords: the port, and the other
-// processes of the NAS, only get names, ports and states.
-func (a *Access) canRead(r *http.Request) bool {
-	uid, ok := a.peerUID(r)
-	if !ok {
-		return a.dev && isLocal(r)
-	}
-	return slices.Contains(a.uids, uid)
+// Right is what somebody may do with a server.
+type Right string
+
+const (
+	RightView    Right = "view"
+	RightConsole Right = "console"
+	RightFiles   Right = "files"
+	RightPower   Right = "power"
+	RightAdmin   Right = "admin" // its settings, its deletion, and adding servers
+)
+
+// User is who sends a request, as FygoOS says.
+type User struct {
+	UID   int64 // unknownUID when FygoOS did not say
+	Name  string
+	Admin bool
 }
 
-// canEdit reports whether r comes from the FygoOS window of an admin. The
-// reason of a refusal goes to the log.
-func (a *Access) canEdit(r *http.Request) bool {
-	uid, ok := a.peerUID(r)
-	if !ok {
+const unknownUID = -1
+
+// who identifies the sender of r. ok is false when r does not come from the FygoOS
+// window: nothing it says about itself counts then.
+func (a *Access) who(r *http.Request) (u User, ok bool) {
+	uid, known := a.peerUID(r)
+	if !known {
 		if a.dev && isLocal(r) {
-			return true
+			return User{UID: unknownUID, Name: "dev", Admin: true}, true
 		}
-		a.logOnce("view only: request from the port, or from a socket peer that is unknown")
-		return false
+		a.logOnce("refused: request from the port, or from a socket peer that is unknown")
+		return User{UID: unknownUID}, false
 	}
 	values := r.Header.Values(adminHeader)
 	if !slices.Contains(a.uids, uid) {
-		a.logOnce(fmt.Sprintf("view only: socket peer uid=%d is not allowed, %s", uid, describe(values)))
+		a.logOnce(fmt.Sprintf("refused: socket peer uid=%d is not allowed, %s", uid, describe(values)))
+		return User{UID: unknownUID}, false
+	}
+	u = User{UID: unknownUID, Admin: isAdmin(values)}
+	if ids := r.Header.Values("X-Trim-Userid"); len(ids) == 1 {
+		if n, err := strconv.ParseUint(ids[0], 10, 32); err == nil {
+			u.UID = int64(n)
+		}
+	}
+	if names := r.Header.Values("X-Trim-Username"); len(names) == 1 && len(names[0]) <= 256 {
+		u.Name = clean(names[0])
+	}
+	if !u.Admin {
+		a.logOnce(fmt.Sprintf("refused: socket peer uid=%d is allowed, but not as an admin: %s", uid, describe(values)))
+	}
+	return u, true
+}
+
+// may is the only place that decides. s is nil for what is about no server. In
+// V1 only the admins of FygoOS pass; the owner and the grants of a server are
+// kept (see Record) and will be read here, and nowhere else.
+func (a *Access) may(u User, _ Right, _ *Record) bool { return u.Admin }
+
+// sameOrigin refuses a change that a browser says comes from another site. The
+// port is only compared when both sides give one: FygoOS passes the Host without
+// the port of its web UI. A request without these headers is not from a page.
+func sameOrigin(r *http.Request) bool {
+	if site := r.Header.Values("Sec-Fetch-Site"); len(site) > 1 || (len(site) == 1 && site[0] != "same-origin") {
 		return false
 	}
-	if !isAdmin(values) {
-		a.logOnce(fmt.Sprintf("view only: socket peer uid=%d is allowed, but not as an admin: %s", uid, describe(values)))
+	origin := r.Header.Values("Origin")
+	if len(origin) == 0 {
+		return true
+	}
+	u, err := url.Parse(origin[0])
+	if len(origin) > 1 || err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return false
 	}
-	return true
+	host := url.URL{Host: r.Host}
+	return strings.EqualFold(u.Hostname(), host.Hostname()) && (host.Port() == "" || u.Port() == "" || u.Port() == host.Port())
 }
 
 func describe(values []string) string {
@@ -118,7 +160,7 @@ func describe(values []string) string {
 // isAdmin wants exactly one header with exactly the value "true", the one the
 // FygoOS documentation gives. Anything else is a no: a list of the values that
 // say no is never complete. TO CHECK on a NAS: the value that FygoOS really sends.
-// If it is another one, admins are view only and the log shows the value.
+// If it is another one, admins are refused and the log shows the value.
 func isAdmin(values []string) bool {
 	return len(values) == 1 && values[0] == "true"
 }

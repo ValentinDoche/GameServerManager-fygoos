@@ -5,260 +5,253 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"maps"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"time"
-	"unicode"
-)
 
-type State string
-
-const (
-	Installing State = "installing"
-	Stopped    State = "stopped"
-	Starting   State = "starting"
-	Running    State = "running"
-	Stopping   State = "stopping"
-	Crashed    State = "crashed"
-	DiskFull   State = "disk_full"
-	Failed     State = "error"
-	// DeleteFailed: part of the files may be gone. It can only be deleted again.
-	DeleteFailed State = "delete_failed"
+	"gameservermanager-fygoos/gsm/jsonfile"
+	"gameservermanager-fygoos/gsm/wire"
 )
 
 const (
-	engineTimeout  = 30 * time.Second
-	installTimeout = 30 * time.Minute
-	killGrace      = 10 * time.Second
-	maxCommand     = 512
-	maxServers     = 50
-	// commandGap is the time between two lines sent to a game. OpenTTD reads its
-	// input through a buffer but waits on the pipe: a line that comes together
-	// with another stays in the buffer until the next one.
-	commandGap = 250 * time.Millisecond
+	pollEvery = time.Second
+	// readyAfter is when a game counts as ready even if its log, cut since then,
+	// does not say so any more.
+	readyAfter     = 10 * time.Minute
+	restartTimeout = 3 * time.Minute
 )
 
-type Options struct {
-	DataDir   string
-	Engine    Engine
-	GameUID   int // used when the app runs as root; else its own UID
-	Templates []*Template
-	PortFree  func(PortBinding) bool
-	DiskFree  func(dir string) (mb int64, ok bool)
-	Measure   time.Duration // between two checks of what the servers take
-	Retry     time.Duration // between two tries to reach the engine
-}
-
-// server is a Record and what is only true while the app runs.
+// server is what the broker last said of a server, with its name and console.
 type server struct {
 	Record
-	state       State
-	step        string // while installing: pull | install
-	done, total int64
-	failure     Code
-	container   string
-	started     time.Time
-	oom         bool
-	console     *Console
-	input       sync.Mutex // one line at a time, see commandGap
-	usage       Usage
-	overDisk    bool // the installation was cancelled for that
-	sizeLogged  bool
-	cancel      context.CancelFunc // of the installation
-	installed   chan struct{}      // closed when the installation has ended
+	live       wire.Server
+	console    *Console
+	following  string // container whose log is or was read
+	restarting bool
 }
 
-// Manager runs the servers. Its lock is never held during a call to the
-// engine: the state says what is going on, and refuses what does not fit.
+// Manager follows the servers of the broker. Nothing here is needed to keep them
+// running: it finds everything again at its next start.
 type Manager struct {
-	opt    Options
-	store  *Store
-	uid    int
+	broker Broker
+	path   string
+	poll   time.Duration
 	ctx    context.Context
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 
+	refreshing sync.Mutex // so that an older answer never replaces a newer one
+
 	mu      sync.Mutex
+	records map[string]Record
 	servers map[string]*server
-	adopted bool // the containers of a previous run have been found
+	games   []wire.Game
+	down    error // why the broker does not answer
 }
 
-func New(opt Options) (*Manager, error) {
-	if opt.Templates == nil {
-		var err error
-		if opt.Templates, err = Templates(); err != nil {
-			return nil, err
+func NewManager(b Broker, dir string) (*Manager, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	m := &Manager{broker: b, path: filepath.Join(dir, "names.json"), poll: pollEvery, records: map[string]Record{}, servers: map[string]*server{},
+		down: errors.New("not asked yet")}
+	if err := jsonfile.Load(m.path, &m.records); err != nil {
+		return nil, err
+	}
+	for id := range m.records {
+		if !wire.ValidID(id) {
+			return nil, fmt.Errorf("%s: bad id %q", m.path, id)
 		}
 	}
-	if opt.PortFree == nil {
-		opt.PortFree = portFree
-	}
-	if opt.DiskFree == nil {
-		opt.DiskFree = diskFree
-	}
-	if opt.Measure == 0 {
-		opt.Measure = 10 * time.Second
-	}
-	if opt.Retry == 0 {
-		opt.Retry = 3 * time.Second
-	}
-	uid := opt.GameUID
-	if euid := os.Geteuid(); euid > 0 {
-		uid = euid // it can't give files to another user
-	}
-	if uid <= 0 {
-		return nil, fmt.Errorf("refused: game servers as uid %d", uid)
-	}
-	store, err := openStore(opt.DataDir)
-	if err != nil {
-		return nil, err
-	}
-	records, err := store.load()
-	if err != nil {
-		return nil, err
-	}
-	m := &Manager{opt: opt, store: store, uid: uid, servers: map[string]*server{}}
 	m.ctx, m.cancel = context.WithCancel(context.Background())
-	for _, r := range records {
-		s := &server{Record: r, state: Stopped, console: NewConsole()}
-		if r.Crashed {
-			s.state = Crashed
-		}
-		if r.DiskFull {
-			s.state = DiskFull
-		}
-		if !r.Installed {
-			s.state, s.failure = Failed, r.Failed
-			if s.failure == "" {
-				s.failure = CodeInterrupted
-			}
-		}
-		if r.Deleting {
-			s.state = DeleteFailed
-		}
-		m.servers[r.ID] = s
-	}
 	return m, nil
 }
 
-// Run finds the containers of a previous run, once the engine answers, then
-// starts to measure the servers.
+// Run follows the broker until ctx is done.
 func (m *Manager) Run(ctx context.Context) {
-	for said := false; ; {
-		err := m.adopt()
-		if err == nil {
-			m.wg.Go(m.measureLoop)
-			return
+	said := false
+	for {
+		err := m.refresh(ctx)
+		if err != nil && !said && ctx.Err() == nil {
+			log.Printf("broker: %v (retrying)", err)
 		}
-		if !said {
-			log.Printf("looking for running servers: %v (retrying)", err)
-			said = true
-		}
+		said = err != nil
 		select {
 		case <-ctx.Done():
 			return
-		case <-m.ctx.Done():
-			return
-		case <-time.After(m.opt.Retry):
+		case <-time.After(m.poll):
 		}
 	}
 }
 
-// Close stops watching. The game servers keep running.
+// Close stops following. The game servers keep running.
 func (m *Manager) Close() {
 	m.cancel()
 	m.wg.Wait()
 }
 
-func (m *Manager) adopt() error {
-	ctx, cancel := context.WithTimeout(m.ctx, engineTimeout)
-	defer cancel()
-	list, err := m.opt.Engine.List(ctx)
-	if err != nil {
-		return err
-	}
-	for _, found := range list {
-		m.mu.Lock()
-		s := m.servers[found.Server]
-		m.mu.Unlock()
-		if s == nil {
-			log.Printf("container %.12s has our label but no known server: left alone", found.ID)
-			continue
-		}
-		if found.Role != roleGame {
-			if err := m.opt.Engine.Remove(ctx, found.ID); err != nil {
-				return err
-			}
-			continue
-		}
-		c, err := m.opt.Engine.Inspect(ctx, found.ID)
-		if errors.Is(err, errNoContainer) {
-			continue
-		} else if err != nil {
-			return err
-		}
-		m.mu.Lock()
-		if s.container != "" {
-			m.mu.Unlock()
-			continue // found by an earlier try
-		}
-		if s.Deleting && !c.Running {
-			m.mu.Unlock()
-			continue // the next deletion removes it
-		}
-		s.container, s.started = c.ID, c.StartedAt
-		s.state = Starting
-		if s.Ready == c.ID {
-			s.state = Running
-		}
-		if !c.Running && !s.Wanted {
-			s.state = Stopping // the end of the log settles it
-		}
-		if c.Running {
-			s.Wanted, s.DiskFull = true, false
-		}
-		m.mu.Unlock()
-		log.Printf("server %s: found its container %.12s (running: %t)", s.ID, c.ID, c.Running)
-		m.watch(s, c.ID)
+// refresh asks the broker for the servers, and reads the log of each new
+// container.
+func (m *Manager) refresh(ctx context.Context) error {
+	m.refreshing.Lock()
+	defer m.refreshing.Unlock()
+	list, err := m.broker.Servers(ctx)
+	m.mu.Lock()
+	games := m.games
+	m.mu.Unlock()
+	if err == nil && games == nil {
+		games, err = m.broker.Games(ctx)
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for _, s := range m.servers {
-		if s.container == "" && s.Installed && s.Wanted {
-			s.state, s.Crashed, s.Wanted = Crashed, true, false // its container is gone
+	if ctx.Err() != nil {
+		return ctx.Err() // the caller left: that says nothing of the broker
+	}
+	if m.down = err; err != nil {
+		return err
+	}
+	m.games = games
+	now := map[string]*server{}
+	for _, live := range list {
+		s := m.servers[live.ID]
+		if s == nil {
+			s = &server{console: NewConsole()}
+			var named bool
+			if s.Record, named = m.records[live.ID]; !named {
+				s.Record = Record{ID: live.ID, Name: "Server " + live.ID[:min(6, len(live.ID))], Owner: unknownUID}
+			}
+		}
+		s.live = live
+		now[live.ID] = s
+		if live.Container != "" && live.Container != s.following && m.ctx.Err() == nil {
+			s.following = live.Container
+			m.wg.Go(func() { m.follow(s, live.Container) })
 		}
 	}
-	m.adopted = true
-	return m.save()
+	m.servers = now
+	return nil
 }
 
-// save must be called with the lock.
-func (m *Manager) save() error {
-	var list []Record
-	for _, s := range m.servers {
-		list = append(list, s.Record)
+// look refreshes at once. A failure shows in the state, and Run asks again.
+func (m *Manager) look(ctx context.Context) { m.refresh(ctx) } //nolint:errcheck
+
+// saveRecord must be called with the lock.
+func (m *Manager) saveRecord(r Record) error {
+	before, had := m.records[r.ID]
+	m.records[r.ID] = r
+	err := jsonfile.Save(m.path, m.records)
+	if err != nil {
+		delete(m.records, r.ID)
+		if had {
+			m.records[r.ID] = before
+		}
 	}
-	slices.SortFunc(list, func(a, b Record) int { return a.Created.Compare(b.Created) })
-	return m.store.save(list)
+	return err
 }
 
-func (m *Manager) saveOrLog() {
-	if err := m.save(); err != nil {
-		log.Printf("saving servers.json: %v", err)
+func (m *Manager) forget(id string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.records, id)
+	if err := jsonfile.Save(m.path, m.records); err != nil {
+		log.Printf("forgetting server %s: %v", id, err)
 	}
 }
 
-func (m *Manager) template(id string) *Template {
-	for _, t := range m.opt.Templates {
-		if t.ID == id {
-			return t
+func (m *Manager) game(id string) *wire.Game {
+	for i := range m.games {
+		if m.games[i].ID == id {
+			return &m.games[i]
 		}
 	}
 	return nil
+}
+
+// follow reads the log of a container into the console until it has stopped, and
+// comes back if the connection ends first.
+func (m *Manager) follow(s *server, container string) {
+	var last time.Time
+	for failures := 0; ; {
+		since := last
+		err := m.broker.Logs(m.ctx, s.ID, since, func(from string, c wire.Chunk) bool {
+			if from != container {
+				return false
+			}
+			if !since.IsZero() && !c.Time.After(since) {
+				return true // already seen
+			}
+			last = c.Time
+			for _, line := range s.console.Write(c) {
+				m.ready(s, container, line)
+			}
+			return true
+		})
+		if err == nil {
+			failures = 0
+		} else if failures++; failures == 1 && m.ctx.Err() == nil {
+			log.Printf("server %s: log: %v", s.ID, err)
+		}
+		m.look(m.ctx)
+		m.mu.Lock()
+		live, down := s.live, m.down
+		gone := m.servers[s.ID] != s || live.Container != container
+		m.mu.Unlock()
+		if gone || m.ctx.Err() != nil {
+			return
+		}
+		switch live.Phase {
+		case wire.Stopped, wire.Crashed, wire.DiskFull, wire.Failed:
+			if (err == nil || failures > 5) && down == nil {
+				s.console.Flush()
+				s.console.Say("app", ending(live))
+				return
+			}
+		}
+		select {
+		case <-m.ctx.Done():
+			return
+		case <-time.After(m.poll):
+		}
+	}
+}
+
+func ending(s wire.Server) string {
+	switch {
+	case s.Phase == wire.Failed:
+		return messages[s.Failure].text
+	case s.Phase == wire.DiskFull:
+		return fmt.Sprintf("The server was stopped: it uses %d MB, over its limit of %d MB, or its folder cannot be measured.", s.Usage.DiskMB, s.DiskMB)
+	case s.ExitCode == nil:
+		return "Installed. The server can be started."
+	}
+	what := "The server stopped"
+	if s.Phase == wire.Crashed {
+		what = "The server stopped by itself"
+	}
+	if s.OutOfMemory {
+		what += ", out of memory"
+	}
+	return fmt.Sprintf("%s (exit code %d).", what, *s.ExitCode)
+}
+
+func (m *Manager) ready(s *server, container, line string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	g := m.game(s.live.Template)
+	if g == nil || s.Ready == container || !g.Ready(line) {
+		return
+	}
+	s.Ready = container
+	if _, named := m.records[s.ID]; !named {
+		return
+	}
+	if err := m.saveRecord(s.Record); err != nil {
+		log.Printf("server %s: %v", s.ID, err)
+	}
 }
 
 // CreateRequest is a new server. What is left out takes the default.
@@ -274,633 +267,270 @@ type CreateRequest struct {
 
 var namePattern = regexp.MustCompile(`^[\p{L}\p{N}._-]([\p{L}\p{N} ._-]{0,38}[\p{L}\p{N}._-])?$`)
 
-func (m *Manager) Create(ctx context.Context, q CreateRequest) (string, error) {
-	t := m.template(q.Template)
-	if t == nil {
-		return "", fail(CodeUnknownGame, nil)
-	}
+func (m *Manager) Create(ctx context.Context, by User, q CreateRequest) (string, error) {
 	if !namePattern.MatchString(q.Name) {
-		return "", fail(CodeBadName, nil)
+		return "", wire.Fail(CodeBadName, nil)
 	}
-	r := Record{ID: newID(), Name: q.Name, Template: t.ID, Variables: map[string]string{}, Ports: map[string]int{},
-		Created: time.Now().UTC()}
-	for _, v := range t.Variables {
-		value, given := q.Variables[v.Env]
-		if !given {
-			value = v.Default
-		}
-		if !v.accepts(value) {
-			return "", fail(CodeBadVariable, errors.New(v.Env))
-		}
-		r.Variables[v.Env] = value
-	}
-	for env := range q.Variables {
-		if _, ok := r.Variables[env]; !ok {
-			return "", fail(CodeBadVariable, fmt.Errorf("unknown %.40q", env))
-		}
-	}
-	for _, p := range t.Ports {
-		port, given := q.Ports[p.Env]
-		if !given {
-			port = p.Default
-		}
-		if port < 1024 || port > 65535 {
-			return "", fail(CodeBadPort, nil)
-		}
-		r.Ports[p.Env] = port
-	}
-	for env := range q.Ports {
-		if _, ok := r.Ports[env]; !ok {
-			return "", fail(CodeBadPort, fmt.Errorf("unknown %.40q", env))
-		}
-	}
-	info, err := m.Info(ctx)
+	host, err := m.broker.Runtime(ctx)
 	if err != nil {
 		return "", err
 	}
-	if t.Images[info.Arch] == "" {
-		return "", fail(CodeArch, errors.New(info.Arch))
+	m.mu.Lock()
+	g := m.game(q.Template)
+	m.mu.Unlock()
+	if g == nil {
+		return "", wire.Fail(wire.CodeUnknownGame, nil)
 	}
-	r.CPUs, r.MemoryMB, r.DiskMB = min(t.CPUs, info.CPUs), t.Memory.Default, t.Disk.Default
+	in := wire.Install{Template: q.Template, Variables: q.Variables, Ports: q.Ports}
+	g.Defaults(&in, host)
 	if q.CPUs != nil {
-		r.CPUs = *q.CPUs
+		in.CPUs = *q.CPUs
 	}
 	if q.MemoryMB != nil {
-		r.MemoryMB = *q.MemoryMB
+		in.MemoryMB = *q.MemoryMB
 	}
 	if q.DiskMB != nil {
-		r.DiskMB = *q.DiskMB
+		in.DiskMB = *q.DiskMB
 	}
-	if !(r.CPUs >= 0.1 && r.CPUs <= info.CPUs) { // written so that NaN is refused
-		return "", fail(CodeBadCPU, fmt.Errorf("%v of %v cores", r.CPUs, info.CPUs))
+	if err := g.Check(in, host); err != nil { // the broker checks again
+		return "", err
 	}
-	if r.MemoryMB < max(1, t.Memory.Min) || r.MemoryMB > info.MemoryMB {
-		return "", fail(CodeBadMemory, fmt.Errorf("%d MB of %d", r.MemoryMB, info.MemoryMB))
-	}
-	free, known := m.opt.DiskFree(m.store.dir)
-	if r.DiskMB < max(1, t.Disk.Min) || r.DiskMB > 1<<40 || (known && r.DiskMB > free) {
-		return "", fail(CodeBadDisk, fmt.Errorf("%d MB, %d free", r.DiskMB, free))
-	}
-
+	r := Record{ID: wire.NewID(), Name: q.Name, Owner: by.UID}
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	if !m.adopted {
-		return "", fail(CodeNoEngine, errors.New("running servers not known yet"))
-	}
-	if len(m.servers) >= maxServers {
-		return "", fail(CodeWrongState, errors.New("too many servers"))
-	}
-	used := map[int]bool{}
-	for _, b := range bindings(t, r) {
-		for _, other := range m.servers {
-			for _, p := range other.Ports {
-				if p == b.Port {
-					return "", fail(CodePortTaken, fmt.Errorf("%d is the port of server %s", p, other.ID))
-				}
-			}
-		}
-		if !m.opt.PortFree(b) {
-			return "", fail(CodePortTaken, fmt.Errorf("%d/%s is in use on the host", b.Port, b.Proto))
-		}
-	}
-	for _, port := range r.Ports {
-		if used[port] {
-			return "", fail(CodeBadPort, errors.New("same port twice"))
-		}
-		used[port] = true
-	}
-	if _, err := m.store.makeFolder(r.ID, m.uid); err != nil {
+	err = m.saveRecord(r) // first: a server must not be left without its name
+	m.mu.Unlock()
+	if err != nil {
 		return "", err
 	}
-	s := &server{Record: r, state: Installing, step: "pull", console: NewConsole(), installed: make(chan struct{})}
-	m.servers[r.ID] = s
-	if err := m.save(); err != nil {
-		delete(m.servers, r.ID)
-		m.store.removeFolder(r.ID) //nolint:errcheck // empty, and the save error matters more
-		return "", err
+	if err := m.broker.Install(ctx, r.ID, in); err != nil {
+		if wire.CodeOf(err) != CodeNoBroker { // else it may have been done
+			m.forget(r.ID)
+		}
+		return r.ID, err
 	}
-	ictx, cancel := context.WithTimeout(m.ctx, installTimeout)
-	s.cancel = cancel
-	m.wg.Go(func() {
-		defer close(s.installed)
-		defer cancel()
-		m.install(ictx, s, t, t.Images[info.Arch])
-	})
+	m.look(ctx)
 	return r.ID, nil
 }
 
-func bindings(t *Template, r Record) []PortBinding {
-	var list []PortBinding
-	for _, p := range t.Ports {
-		for _, proto := range p.Protos {
-			list = append(list, PortBinding{r.Ports[p.Env], proto})
-		}
-	}
-	return list
-}
+// Start, Stop and Kill answer once the broker has begun.
+func (m *Manager) Start(ctx context.Context, id string) error { return m.do(ctx, id, "start") }
+func (m *Manager) Stop(ctx context.Context, id string) error  { return m.do(ctx, id, "stop") }
+func (m *Manager) Kill(ctx context.Context, id string) error  { return m.do(ctx, id, "kill") }
 
-func (m *Manager) install(ctx context.Context, s *server, t *Template, image string) {
-	err := m.runInstall(ctx, s, t, image)
-	size, _ := m.store.size(s.ID) // what can be read of it
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	s.usage.DiskMB = size >> 20
-	if s.overDisk || (err == nil && size > s.DiskMB<<20) {
-		err = fail(CodeDiskFull, err)
-	}
-	if m.ctx.Err() != nil {
-		return // the app is closing: the next run says "interrupted"
-	}
-	s.step = ""
-	if err != nil {
-		log.Printf("server %s: installation: %v", s.ID, err)
-		s.state, s.failure = Failed, codeOf(err)
-		s.Failed = s.failure
-		s.console.Say("app", messages[s.failure].text)
-	} else {
-		s.state, s.Installed = Stopped, true
-		s.console.Say("app", "Installed. The server can be started.")
-	}
-	m.saveOrLog()
-}
-
-func (m *Manager) runInstall(ctx context.Context, s *server, t *Template, image string) error {
-	e := m.opt.Engine
-	has, err := e.HasImage(ctx, image)
-	if err != nil {
-		return fail(CodeNoEngine, err)
-	}
-	if !has {
-		s.console.Say("app", "Downloading the image "+image+".")
-		err := e.Pull(ctx, image, func(done, total int64) {
-			m.mu.Lock()
-			defer m.mu.Unlock()
-			s.done, s.total = done, total
-		})
-		if err != nil {
-			return fail(CodePull, err)
-		}
-	}
-	if t.Install == nil {
-		return nil
-	}
-	m.mu.Lock()
-	s.step, s.done, s.total = "install", 0, 0
-	m.mu.Unlock()
-	s.console.Say("app", "Installing "+t.Name+".")
-	folder, err := m.store.folder(s.ID)
-	if err != nil {
+func (m *Manager) do(ctx context.Context, id, verb string) error {
+	if _, err := m.get(id); err != nil {
 		return err
 	}
-	id, err := e.Create(ctx, Spec{Name: "gsm.install." + s.ID, Server: s.ID, Role: roleInstall, Image: image,
-		Script: strings.Join(t.Install.Script, "\n"), Folder: folder, UID: m.uid, MemoryMB: t.Install.MemoryMB, CPUs: s.CPUs})
-	if err != nil {
-		return fail(CodeInstall, err)
-	}
-	defer func() { // also when the installation is cancelled
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), engineTimeout)
-		defer cancel()
-		if err := e.Remove(ctx, id); err != nil {
-			log.Printf("server %s: removing the install container: %v", s.ID, err)
-		}
-	}()
-	if err := e.Start(ctx, id); err != nil {
-		return fail(CodeInstall, err)
-	}
-	if err := e.Logs(ctx, id, time.Time{}, func(c Chunk) { s.console.Write(c) }); err != nil && ctx.Err() == nil {
-		log.Printf("server %s: install log: %v", s.ID, err)
-	}
-	s.console.Flush()
-	code, err := e.Wait(ctx, id)
-	if err != nil {
-		return fail(CodeInstall, err)
-	}
-	if code != 0 {
-		return fail(CodeInstall, fmt.Errorf("exit code %d", code))
-	}
-	return nil
+	err := m.broker.Do(ctx, id, verb)
+	m.look(ctx)
+	return err
 }
 
-// get returns a server with the lock held on success.
-func (m *Manager) get(id string) (*server, error) {
-	m.mu.Lock()
-	s := m.servers[id]
-	if s == nil {
-		m.mu.Unlock()
-		return nil, fail(CodeNotFound, nil)
-	}
-	return s, nil
-}
-
-func (m *Manager) Start(ctx context.Context, id string) error {
-	s, err := m.get(id)
-	if err != nil {
-		return err
-	}
-	if !m.adopted {
-		m.mu.Unlock()
-		return fail(CodeNoEngine, errors.New("running servers not known yet"))
-	}
-	before := s.state
-	if !s.Installed || (before != Stopped && before != Crashed && before != DiskFull && before != Failed) {
-		m.mu.Unlock()
-		return fail(CodeWrongState, nil)
-	}
-	old := s.container
-	s.state, s.failure, s.oom, s.ExitCode, s.Crashed, s.DiskFull = Starting, "", false, nil, false, false
-	m.mu.Unlock()
-
-	cid, err := m.launch(ctx, s, old)
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if err != nil {
-		s.state, s.failure = Failed, codeOf(err) // s.container stays: the next start removes it
-		if s.failure == CodeDiskFull {
-			s.state, s.DiskFull = DiskFull, true
-		}
-		m.saveOrLog()
-		return err
-	}
-	s.container, s.started, s.Wanted, s.Ready = cid, time.Now(), true, ""
-	m.saveOrLog()
-	m.watch(s, cid)
-	return nil
-}
-
-// launch makes a new container each time: a container only holds settings, the
-// game is in the folder.
-func (m *Manager) launch(ctx context.Context, s *server, old string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*engineTimeout)
-	defer cancel()
-	e := m.opt.Engine
-	t := m.template(s.Template)
-	if t == nil {
-		return "", fail(CodeUnknownGame, nil)
-	}
-	info, err := m.Info(ctx)
-	if err != nil {
-		return "", err
-	}
-	folder, err := m.store.folder(s.ID)
-	if err != nil {
-		return "", fail(CodeStart, err)
-	}
-	// What can't be read is not counted, but the rest is enough to say no.
-	if size, _ := m.store.size(s.ID); size > s.DiskMB<<20 {
-		return "", fail(CodeDiskFull, fmt.Errorf("%d MB of %d", size>>20, s.DiskMB))
-	}
-	if old != "" {
-		if err := e.Remove(ctx, old); err != nil {
-			return "", fail(CodeStart, err)
-		}
-	}
-	ports := bindings(t, s.Record)
-	env := maps.Clone(s.Variables)
-	for name, port := range s.Ports {
-		env[name] = fmt.Sprint(port)
-	}
-	for _, b := range ports {
-		if !m.opt.PortFree(b) {
-			return "", fail(CodePortTaken, fmt.Errorf("%d/%s", b.Port, b.Proto))
-		}
-	}
-	id, err := e.Create(ctx, Spec{Name: "gsm." + s.ID, Server: s.ID, Role: roleGame, Image: t.Images[info.Arch],
-		Script: t.startScript(), Env: env, Folder: folder, UID: m.uid, MemoryMB: s.MemoryMB, CPUs: s.CPUs, Ports: ports})
-	if err != nil {
-		return "", fail(CodeStart, err)
-	}
-	if err := e.Start(ctx, id); err != nil {
-		if rerr := e.Remove(ctx, id); rerr != nil {
-			log.Printf("server %s: removing the container that did not start: %v", s.ID, rerr)
-		}
-		if errors.Is(err, errPortInUse) {
-			return "", fail(CodePortTaken, err)
-		}
-		return "", fail(CodeStart, err)
-	}
-	return id, nil
-}
-
-// watch follows the output of a container until it stops, and comes back if the
-// connection to the engine ends first.
-func (m *Manager) watch(s *server, cid string) {
-	t := m.template(s.Template)
-	m.wg.Go(func() {
-		var last time.Time
-		for m.ctx.Err() == nil {
-			since := last
-			err := m.opt.Engine.Logs(m.ctx, cid, since, func(c Chunk) {
-				if !since.IsZero() && !c.Time.After(since) {
-					return // already seen
-				}
-				last = c.Time
-				for _, line := range s.console.Write(c) {
-					if t != nil && t.done.MatchString(line) {
-						m.ready(s, cid)
-					}
-				}
-			})
-			if err != nil && m.ctx.Err() == nil {
-				log.Printf("server %s: log: %v", s.ID, err)
-			}
-			c, err := m.opt.Engine.Inspect(m.ctx, cid)
-			if errors.Is(err, errNoContainer) || (err == nil && !c.Running) {
-				s.console.Flush()
-				m.exited(s, cid, c, err == nil)
-				return
-			}
-			select {
-			case <-m.ctx.Done():
-			case <-time.After(m.opt.Retry):
-			}
-		}
-	})
-}
-
-func (m *Manager) ready(s *server, cid string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if s.container != cid || s.state != Starting {
-		return
-	}
-	s.state, s.Ready = Running, cid
-	m.saveOrLog()
-}
-
-func (m *Manager) exited(s *server, cid string, c Container, known bool) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if s.container != cid {
-		return
-	}
-	asked := s.state == Stopping && !s.Crashed // Crashed: already known from a previous run of the app
-	s.state, s.Crashed, s.Wanted, s.Ready = Crashed, true, false, ""
-	if asked {
-		s.state, s.Crashed = Stopped, false
-	}
-	if s.DiskFull {
-		s.state, s.Crashed = DiskFull, false
-	}
-	if !known {
-		s.container = ""
-		s.console.Say("app", "The container of the server is gone.")
-	} else {
-		s.ExitCode, s.oom = &c.ExitCode, c.OOMKilled
-		what := "The server stopped"
-		if !asked {
-			what = "The server stopped by itself"
-		}
-		if c.OOMKilled {
-			what += ", out of memory"
-		}
-		s.console.Say("app", fmt.Sprintf("%s (exit code %d).", what, c.ExitCode))
-	}
-	m.saveOrLog()
-}
-
-// Stop asks the game to stop, then insists. It returns at once unless wait.
-func (m *Manager) Stop(id string, wait bool) error {
-	s, err := m.get(id)
-	if err != nil {
-		return err
-	}
-	if s.state != Running && s.state != Starting || s.container == "" {
-		m.mu.Unlock()
-		return fail(CodeWrongState, nil)
-	}
-	before, cid := s.state, s.container
-	s.state, s.Wanted = Stopping, false
-	m.saveOrLog()
-	m.mu.Unlock()
-
-	result := make(chan error, 1)
-	m.wg.Go(func() { result <- m.halt(s, cid, before) })
-	if !wait {
-		return nil
-	}
-	return <-result
-}
-
-func (m *Manager) halt(s *server, cid string, before State) error {
-	e := m.opt.Engine
-	t := m.template(s.Template)
-	if before == Running && t != nil && len(t.Stop.Commands) > 0 {
-		err := m.send(m.ctx, s, cid, t.Stop.Commands...)
-		if err == nil && m.waitExit(s, cid, time.Duration(t.Stop.GraceSeconds)*time.Second) {
-			return nil
-		}
-		if m.ctx.Err() != nil { // the app is closing, the game goes on stopping
-			return fail(CodeStop, m.ctx.Err())
-		}
-		log.Printf("server %s: did not stop on its own command (%v), sending SIGTERM", s.ID, err)
-	}
-	ctx, cancel := context.WithTimeout(m.ctx, killGrace+engineTimeout)
-	defer cancel()
-	err := e.Stop(ctx, cid, killGrace)
-	if err == nil && m.waitExit(s, cid, engineTimeout) {
-		return nil
-	}
-	if m.ctx.Err() != nil {
-		return fail(CodeStop, m.ctx.Err())
-	}
-	log.Printf("server %s: stop: %v", s.ID, err)
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if s.container == cid && s.state == Stopping { // still there: say so
-		s.state, s.Wanted, s.DiskFull = before, true, false
-		s.console.Say("app", messages[CodeStop].text)
-	}
-	return fail(CodeStop, err)
-}
-
-// waitExit waits until the watcher has seen the end of the container.
-func (m *Manager) waitExit(s *server, cid string, limit time.Duration) bool {
-	end := time.Now().Add(limit)
-	for time.Now().Before(end) && m.ctx.Err() == nil {
-		m.mu.Lock()
-		over := s.container != cid || s.state != Stopping
-		m.mu.Unlock()
-		if over {
-			return true
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	return false
-}
-
-// Restart answers at once; what goes wrong then shows in the state.
+// Restart answers at once; what goes wrong then is said in the console.
 func (m *Manager) Restart(id string) error {
 	s, err := m.get(id)
 	if err != nil {
 		return err
 	}
-	ok := s.state == Running || s.state == Starting
+	m.mu.Lock()
+	ok := s.live.Phase == wire.Running && !s.restarting
+	s.restarting = s.restarting || ok
 	m.mu.Unlock()
 	if !ok {
-		return fail(CodeWrongState, nil)
+		return wire.Fail(wire.CodeWrongState, nil)
 	}
 	m.wg.Go(func() {
-		err := m.Stop(id, true)
-		if err == nil && m.ctx.Err() == nil {
-			err = m.Start(m.ctx, id)
-		}
-		if err != nil {
+		err := m.restart(s)
+		m.mu.Lock()
+		s.restarting = false
+		m.mu.Unlock()
+		if err != nil && m.ctx.Err() == nil {
 			log.Printf("server %s: restart: %v", id, err)
+			s.console.Say("app", "The server was not restarted. "+messages[wire.CodeOf(err)].text)
 		}
 	})
 	return nil
 }
 
-// send writes lines to the input of a game, one at a time.
-func (m *Manager) send(ctx context.Context, s *server, cid string, lines ...string) error {
-	s.input.Lock()
-	defer s.input.Unlock()
-	for _, l := range lines {
-		if err := m.opt.Engine.Stdin(ctx, cid, []byte(l+"\n")); err != nil {
-			return err
+func (m *Manager) restart(s *server) error {
+	if err := m.Stop(m.ctx, s.ID); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(m.ctx, restartTimeout)
+	defer cancel()
+	for {
+		m.mu.Lock()
+		phase := s.live.Phase
+		m.mu.Unlock()
+		switch phase {
+		case wire.Stopping, wire.Unknown:
+		case wire.Stopped:
+			return m.Start(m.ctx, s.ID)
+		default:
+			return wire.Failf(wire.CodeStop, "%s", phase)
 		}
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(commandGap):
+			return wire.Fail(wire.CodeStop, ctx.Err())
+		case <-time.After(m.poll / 4):
 		}
+		m.look(ctx)
 	}
-	return nil
 }
 
-// Command sends one line to the console of the game.
+// Command sends one line to the console of the game. The one that stops the game
+// becomes a stop, so that its end is not a crash.
 func (m *Manager) Command(ctx context.Context, id, text string) error {
-	if strings.TrimSpace(text) == "" || len(text) > maxCommand || hasControl(text) {
-		return fail(CodeBadCommand, nil)
+	if !wire.ValidCommand(text) {
+		return wire.Fail(wire.CodeBadCommand, nil)
 	}
 	s, err := m.get(id)
 	if err != nil {
 		return err
 	}
-	if s.state != Running && s.state != Starting {
-		m.mu.Unlock()
-		return fail(CodeWrongState, nil)
-	}
-	cid, before := s.container, s.state
-	if t := m.template(s.Template); t != nil && t.isStop(text) {
-		s.state, s.Wanted = Stopping, false // asked for, so not a crash
-		m.saveOrLog()
-		m.mu.Unlock()
-		s.console.Say("input", text)
-		m.wg.Go(func() { m.halt(s, cid, before) }) //nolint:errcheck // logged there
-		return nil
-	}
+	m.mu.Lock()
+	phase, g := s.live.Phase, m.game(s.live.Template)
 	m.mu.Unlock()
-	if cid == "" {
-		return fail(CodeWrongState, nil)
+	if phase != wire.Running {
+		return wire.Fail(wire.CodeWrongState, nil)
 	}
 	s.console.Say("input", text)
-	ctx, cancel := context.WithTimeout(ctx, engineTimeout)
-	defer cancel()
-	if err := m.send(ctx, s, cid, text); err != nil {
-		return fail(CodeCommandNotSent, err)
+	if g != nil && g.IsStop(text) {
+		return m.Stop(ctx, id)
 	}
-	return nil
+	return m.broker.Input(ctx, id, text)
 }
 
-// Delete removes the container, then the folder with the saves.
+// Delete removes the containers, then the folder with the saves.
 func (m *Manager) Delete(ctx context.Context, id string) error {
-	s, err := m.get(id)
-	if err != nil {
+	if _, err := m.get(id); err != nil {
 		return err
 	}
-	if !m.adopted { // it may be running: the state is only what was saved
-		m.mu.Unlock()
-		return fail(CodeNoEngine, errors.New("running servers not known yet"))
+	ctx = context.WithoutCancel(ctx) // not half of it because the browser left
+	err := m.broker.Do(ctx, id, "remove")
+	if err == nil {
+		err = m.broker.Do(ctx, id, "delete-files")
 	}
-	switch s.state {
-	case Running, Starting, Stopping:
-		m.mu.Unlock()
-		return fail(CodeMustStop, nil)
+	if err == nil {
+		m.forget(id)
 	}
-	installed, cancel := s.installed, s.cancel
-	m.mu.Unlock()
-	if installed != nil {
-		cancel()
-		<-installed // its container is removed
-	}
-	m.mu.Lock()
-	switch s.state {
-	case Running, Starting, Stopping: // started meanwhile
-		m.mu.Unlock()
-		return fail(CodeMustStop, nil)
-	}
-	before := s.state
-	s.state = Stopping // nothing else may start it now
-	m.mu.Unlock()
+	m.look(ctx)
+	return err
+}
 
-	ctx, stop := context.WithTimeout(context.WithoutCancel(ctx), 2*engineTimeout)
-	defer stop()
-	if err := m.removeContainers(ctx, s); err != nil {
-		m.mu.Lock()
-		defer m.mu.Unlock()
-		if s.state == Stopping { // else a running container was found
-			s.state = before
-		}
-		return err
-	}
-	m.mu.Lock()
-	s.Deleting = true // saved first: the app may be stopped in the middle
-	err = m.save()
-	if err != nil {
-		s.state, s.Deleting = before, before == DeleteFailed
-		m.mu.Unlock()
-		return fail(CodeDelete, err)
-	}
-	m.mu.Unlock()
-	err = m.store.removeFolder(id)
+func (m *Manager) get(id string) (*server, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if err != nil {
-		s.state = DeleteFailed
-		return fail(CodeDelete, err)
+	s := m.servers[id]
+	if s == nil {
+		return nil, wire.Fail(wire.CodeNotFound, nil)
 	}
-	delete(m.servers, id)
-	return m.save()
+	return s, nil
 }
 
-// removeContainers asks the engine for the containers of a server instead of
-// trusting what the app remembers. A running one is taken back, so that the user
-// can stop it, and nothing is removed.
-func (m *Manager) removeContainers(ctx context.Context, s *server) error {
-	list, err := m.opt.Engine.List(ctx)
+// record returns what the access check needs to know of a server.
+func (m *Manager) record(id string) (Record, error) {
+	s, err := m.get(id)
 	if err != nil {
-		return fail(CodeNoEngine, err)
+		return Record{}, err
 	}
-	list = slices.DeleteFunc(list, func(c Container) bool { return c.Server != s.ID })
-	for _, c := range list {
-		if !c.Running {
-			continue
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return s.Record, nil
+}
+
+func (m *Manager) Games() []wire.Game {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]wire.Game{}, m.games...)
+}
+
+// Problem is an error as the UI gets it.
+type Problem struct {
+	Code    wire.Code `json:"code"`
+	Message string    `json:"message"`
+}
+
+func problem(c wire.Code) *Problem { return &Problem{c, messages[c].text} }
+
+type PortView struct {
+	Name   string   `json:"name"`
+	Port   int      `json:"port"`
+	Protos []string `json:"protos"`
+}
+
+type ServerView struct {
+	ID          string            `json:"id"`
+	Name        string            `json:"name"`
+	Template    string            `json:"template"`
+	Game        string            `json:"game"`
+	State       wire.Phase        `json:"state"` // starting until the game says that it is ready
+	Progress    *wire.Progress    `json:"progress,omitempty"`
+	Error       *Problem          `json:"error,omitempty"`
+	ExitCode    *int              `json:"exitCode,omitempty"`
+	OutOfMemory bool              `json:"outOfMemory,omitempty"`
+	Installed   bool              `json:"installed"`
+	Ports       []PortView        `json:"ports"`
+	Variables   map[string]string `json:"variables"`
+	CPUs        float64           `json:"cpu"`
+	MemoryMB    int64             `json:"memory_mb"`
+	DiskMB      int64             `json:"disk_mb"`
+	Usage       wire.Usage        `json:"usage"`
+	Created     time.Time         `json:"created"`
+	Started     *time.Time        `json:"started,omitempty"`
+}
+
+// view must be called with the lock.
+func (m *Manager) view(s *server) ServerView {
+	l := s.live
+	v := ServerView{ID: s.ID, Name: s.Name, Template: l.Template, Game: l.Template, State: l.Phase, Progress: l.Progress, ExitCode: l.ExitCode,
+		OutOfMemory: l.OutOfMemory, Installed: l.Installed, Ports: []PortView{}, Variables: l.Variables, CPUs: l.CPUs, MemoryMB: l.MemoryMB,
+		DiskMB: l.DiskMB, Usage: l.Usage, Created: l.Created}
+	if g := m.game(l.Template); g != nil {
+		v.Game = g.Name
+		for _, p := range g.Ports {
+			v.Ports = append(v.Ports, PortView{p.Name, l.Ports[p.Env], p.Protos})
 		}
-		log.Printf("server %s: found the container %.12s still running", s.ID, c.ID)
-		m.mu.Lock()
-		defer m.mu.Unlock()
-		s.container, s.state, s.Wanted, s.Crashed, s.DiskFull = c.ID, Starting, true, false, false
-		m.saveOrLog()
-		m.watch(s, c.ID)
-		return fail(CodeMustStop, nil)
 	}
-	for _, c := range list {
-		if err := m.opt.Engine.Remove(ctx, c.ID); err != nil {
-			return fail(CodeDelete, err)
+	if l.Failure != "" {
+		v.Error = problem(l.Failure)
+	}
+	switch {
+	case m.down != nil:
+		v.State = wire.Unknown
+	case l.Phase == wire.Removing:
+		v.State = wire.Stopping
+	case l.Phase == wire.Running && s.Ready != l.Container && l.Started != nil && time.Since(*l.Started) < readyAfter:
+		v.State = wire.Starting
+	}
+	if l.Phase == wire.Running || l.Phase == wire.Stopping {
+		v.Started = l.Started
+	}
+	return v
+}
+
+func (m *Manager) Servers() []ServerView {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	list := []ServerView{}
+	for _, s := range m.servers {
+		list = append(list, m.view(s))
+	}
+	slices.SortFunc(list, func(a, b ServerView) int {
+		if c := a.Created.Compare(b.Created); c != 0 {
+			return c
 		}
-	}
-	return nil
+		return strings.Compare(a.ID, b.ID)
+	})
+	return list
 }
 
-func (m *Manager) Info(ctx context.Context) (EngineInfo, error) {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	i, err := m.opt.Engine.Info(ctx)
+func (m *Manager) Server(id string) (ServerView, error) {
+	s, err := m.get(id)
 	if err != nil {
-		return i, fail(CodeNoEngine, err)
+		return ServerView{}, err
 	}
-	return i, nil
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.view(s), nil
 }
-
-func hasControl(s string) bool { return strings.ContainsFunc(s, unicode.IsControl) }

@@ -2,15 +2,14 @@ package gsm
 
 import (
 	"bufio"
-	"context"
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
-	"time"
+
+	"gameservermanager-fygoos/gsm/wire"
 )
 
 const (
@@ -29,12 +28,16 @@ func (p peer) UID(*http.Request) (uint32, bool) { return p.uid, p.known }
 type request struct {
 	method, path, body string
 	with, admin        []string
+	header             map[string][]string
 	host, remote       string
 }
 
 func (q request) send(h http.Handler) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(q.method, q.path, strings.NewReader(q.body))
 	r.Header["X-Requested-With"], r.Header[adminHeader] = q.with, q.admin
+	for k, v := range q.header {
+		r.Header[k] = v
+	}
 	if q.host != "" {
 		r.Host = q.host
 	}
@@ -46,7 +49,11 @@ func (q request) send(h http.Handler) *httptest.ResponseRecorder {
 	return w
 }
 
-func errorCode(w *httptest.ResponseRecorder) Code {
+func testHandler(t *testing.T, m *Manager, a *Access) http.Handler {
+	return Handler(m, testPrefix, a, NewAudit(t.TempDir()))
+}
+
+func errorCode(w *httptest.ResponseRecorder) wire.Code {
 	var e struct{ Error Problem }
 	json.Unmarshal(w.Body.Bytes(), &e)
 	return e.Error.Code
@@ -59,22 +66,23 @@ var (
 
 func changes(id string) []request {
 	return []request{
-		{method: "POST", path: "/api/servers", body: `{"name":"x","template":"openttd","ports":{"SERVER_PORT":5000}}`},
+		{method: "POST", path: "/api/servers", body: `{"name":"x","template":"game","ports":{"SERVER_PORT":5000}}`},
 		{method: "POST", path: "/api/servers/" + id + "/start"},
 		{method: "POST", path: "/api/servers/" + id + "/stop"},
 		{method: "POST", path: "/api/servers/" + id + "/restart"},
+		{method: "POST", path: "/api/servers/" + id + "/kill"},
 		{method: "POST", path: "/api/servers/" + id + "/command", body: `{"command":"ping"}`},
 		{method: "DELETE", path: "/api/servers/" + id},
 	}
 }
 
 func TestOnlyAnAdminInTheFygoOSWindowMayChangeAnything(t *testing.T) {
-	m := startManager(t, t.TempDir(), newFake())
-	id := newServer(t, m, 3979)
+	m, _ := startManager(t, t.TempDir(), newFake())
+	id := newServer(t, m)
 	for name, c := range map[string]struct {
 		peer
 		with, admin []string
-		want        Code
+		want        wire.Code
 	}{
 		"port":                    {peer{}, ours, yes, CodeForbidden},
 		"other local user":        {peer{1000, true}, ours, yes, CodeForbidden},
@@ -87,7 +95,7 @@ func TestOnlyAnAdminInTheFygoOSWindowMayChangeAnything(t *testing.T) {
 		"another requested-with":  {peer{0, true}, []string{"XMLHttpRequest"}, yes, CodeMissingHeader},
 		"requested-with repeated": {peer{0, true}, []string{requestedWith, "x"}, yes, CodeMissingHeader},
 	} {
-		h := Handler(m, testPrefix, NewAccess(c.UID, []uint32{listedUID}))
+		h := testHandler(t, m, NewAccess(c.UID, []uint32{listedUID}))
 		for _, prefix := range []string{"", testPrefix} {
 			for _, q := range changes(id) {
 				q.path, q.with, q.admin = prefix+q.path, c.with, c.admin
@@ -97,22 +105,22 @@ func TestOnlyAnAdminInTheFygoOSWindowMayChangeAnything(t *testing.T) {
 			}
 		}
 	}
-	if v, _ := m.Server(id); v.State != Stopped || len(m.Servers()) != 1 {
+	if v, _ := m.Server(id); v.State != wire.Stopped || len(m.Servers()) != 1 {
 		t.Fatal("something changed")
 	}
 	for _, uid := range []uint32{0, listedUID} {
-		h := Handler(m, testPrefix, NewAccess(peer{uid, true}.UID, []uint32{listedUID}))
+		h := testHandler(t, m, NewAccess(peer{uid, true}.UID, []uint32{listedUID}))
 		q := request{method: "POST", path: testPrefix + "/api/servers/" + id + "/start", with: ours, admin: yes}
 		if w := q.send(h); w.Code != http.StatusAccepted {
 			t.Errorf("uid %d: %d %s", uid, w.Code, w.Body)
 		}
-		waitState(t, m, id, Running)
-		m.Stop(id, true)
+		waitState(t, m, id, wire.Running)
+		m.Stop(t.Context(), id)
 	}
 }
 
 func TestDevModeOnlyOpensThePortOf127001(t *testing.T) {
-	m := startManager(t, t.TempDir(), newFake())
+	m, _ := startManager(t, t.TempDir(), newFake())
 	a := NewAccess(peer{}.UID, nil)
 	if a.AllowDev(0) == nil {
 		t.Fatal("accepted as root")
@@ -120,7 +128,7 @@ func TestDevModeOnlyOpensThePortOf127001(t *testing.T) {
 	if err := a.AllowDev(1000); err != nil {
 		t.Fatal(err)
 	}
-	h := Handler(m, testPrefix, a)
+	h := testHandler(t, m, a)
 	for _, c := range []struct {
 		remote, host string
 		want         int
@@ -139,10 +147,10 @@ func TestDevModeOnlyOpensThePortOf127001(t *testing.T) {
 }
 
 func TestAPathOutOfTheServersIsNotFound(t *testing.T) {
-	dir := t.TempDir()
-	m := startManager(t, dir, newFake())
-	h := Handler(m, testPrefix, NewAccess(peer{0, true}.UID, nil))
-	for _, id := range []string{"..", "../..", "..%2f..", "%2e%2e", "%2e%2e%2f%2e%2e%2fetc", "servers.json", "0123456789abcdef"} {
+	f := newFake()
+	m, _ := startManager(t, t.TempDir(), f)
+	h := testHandler(t, m, NewAccess(peer{0, true}.UID, nil))
+	for _, id := range []string{"..", "../..", "..%2f..", "%2e%2e", "%2e%2e%2f%2e%2e%2fetc", "names.json", "0123456789abcdef"} {
 		for _, prefix := range []string{"", testPrefix} {
 			q := request{method: "DELETE", path: prefix + "/api/servers/" + id, with: ours, admin: yes}
 			if w := q.send(h); w.Code != http.StatusNotFound && w.Code != http.StatusMethodNotAllowed {
@@ -150,26 +158,80 @@ func TestAPathOutOfTheServersIsNotFound(t *testing.T) {
 			}
 		}
 	}
-	if _, err := os.Stat(dir + "/servers"); err != nil {
-		t.Error(err)
+	if len(f.calls) != 0 {
+		t.Errorf("sent to the broker: %q", f.calls)
+	}
+}
+
+func TestAChangeFromAnotherSiteIsRefused(t *testing.T) {
+	m, _ := startManager(t, t.TempDir(), newFake())
+	h := testHandler(t, m, NewAccess(peer{0, true}.UID, nil))
+	for _, c := range []struct {
+		host         string
+		origin, site []string
+		ok           bool
+	}{
+		{"192.0.2.9", nil, nil, true},
+		{"192.0.2.9", []string{"http://192.0.2.9:5666"}, nil, true}, // what FygoOS sends
+		{"nas.example:5667", []string{"https://nas.example:5667"}, []string{"same-origin"}, true},
+		{"[2001:db8::1]", []string{"http://[2001:db8::1]:5666"}, nil, true},
+		{"nas.example:5667", []string{"https://nas.example:8080"}, nil, false},
+		{"192.0.2.9", []string{"https://evil.example"}, nil, false},
+		{"192.0.2.9", []string{"http://192.0.2.9.evil.example"}, nil, false},
+		{"192.0.2.9", []string{"null"}, nil, false},
+		{"192.0.2.9", []string{""}, nil, false},
+		{"192.0.2.9", []string{"http://192.0.2.9", "http://192.0.2.9"}, nil, false},
+		{"192.0.2.9", nil, []string{"cross-site"}, false},
+		{"192.0.2.9", nil, []string{"same-site"}, false},
+		{"192.0.2.9", nil, []string{"none"}, false},
+	} {
+		q := request{method: "POST", path: "/api/servers/0123456789abcdef/start", with: ours, admin: yes, host: c.host, header: map[string][]string{}}
+		if c.origin != nil {
+			q.header["Origin"] = c.origin
+		}
+		if c.site != nil {
+			q.header["Sec-Fetch-Site"] = c.site
+		}
+		want := CodeBadOrigin
+		if c.ok {
+			want = wire.CodeNotFound
+		}
+		if w := q.send(h); errorCode(w) != want {
+			t.Errorf("%s from %q %q: %s", c.host, c.origin, c.site, w.Body)
+		}
+	}
+}
+
+func TestAnActionIsWrittenWithItsAuthorButNotTheTypedCommand(t *testing.T) {
+	m, _ := startManager(t, t.TempDir(), newFake())
+	id := newServer(t, m)
+	start(t, m, id)
+	dir := t.TempDir()
+	h := Handler(m, testPrefix, NewAccess(peer{0, true}.UID, nil), NewAudit(dir))
+	q := request{method: "POST", path: "/api/servers/" + id + "/command", body: `{"command":"login secret"}`, with: ours, admin: yes,
+		header: map[string][]string{"X-Trim-Userid": {"1000"}, "X-Trim-Username": {"val\x1b[2J\n"}}}
+	q.send(h)
+	b, _ := os.ReadFile(dir + "/audit.log")
+	if s := string(b); !strings.Contains(s, `"uid":1000,"user":"val","action":"command","server":"`+id+`","result":"ok"`) || strings.Contains(s, "secret") {
+		t.Error(s)
 	}
 }
 
 func TestABadBodyIsRefused(t *testing.T) {
-	m := startManager(t, t.TempDir(), newFake())
-	h := Handler(m, testPrefix, NewAccess(peer{0, true}.UID, nil))
-	for _, body := range []string{"", "{", "[]", `{"nme":"x"}`, `{"name":"x"} {}`, `{"cpu":"1"}`, `{"memory_mb":1.5}`, `{"name":"` + strings.Repeat("x", maxBody) + `"}`} {
+	m, _ := startManager(t, t.TempDir(), newFake())
+	h := testHandler(t, m, NewAccess(peer{0, true}.UID, nil))
+	for _, body := range []string{"", "{", "[]", `{"nme":"x"}`, `{"name":"x"} {}`, `{"cpu":"1"}`, `{"memory_mb":1.5}`, `{"name":"` + strings.Repeat("x", wire.MaxBody) + `"}`} {
 		q := request{method: "POST", path: "/api/servers", body: body, with: ours, admin: yes}
-		if w := q.send(h); errorCode(w) != CodeBadRequest {
+		if w := q.send(h); errorCode(w) != wire.CodeBadRequest {
 			t.Errorf("%.30q: %d %s", body, w.Code, w.Body)
 		}
 	}
 }
 
 func TestTheRuntimeGivesTheBoundsOfTheForm(t *testing.T) {
-	m := startManager(t, t.TempDir(), newFake())
-	w := request{method: "GET", path: "/api/runtime"}.send(Handler(m, testPrefix, NewAccess(peer{}.UID, nil)))
-	want := `{"reachable":true,"canEdit":false,"canRead":false,"engine":{"version":"29","arch":"arm64","cpus":4,"memory_mb":4096},"disk_free_mb":10000,"diskMode":"watched"}`
+	m, _ := startManager(t, t.TempDir(), newFake())
+	w := request{method: "GET", path: "/api/runtime", admin: yes}.send(testHandler(t, m, NewAccess(peer{0, true}.UID, nil)))
+	want := `{"reachable":true,"canEdit":true,"canRead":true,"engine":{"version":"29","arch":"arm64","cpus":4,"memory_mb":4096},"disk_free_mb":10000,"diskMode":"watched"}`
 	if got := strings.TrimSpace(w.Body.String()); got != want {
 		t.Errorf("%s\nwant %s", got, want)
 	}
@@ -184,15 +246,16 @@ func TestEveryCodeHasAStatusAndASentence(t *testing.T) {
 }
 
 func TestTheConsoleSendsItsHistoryThenTheNewLines(t *testing.T) {
-	m := startManager(t, t.TempDir(), newFake())
-	id := newServer(t, m, 3979)
+	m, _ := startManager(t, t.TempDir(), newFake())
+	id := newServer(t, m)
 	start(t, m, id)
-	s := httptest.NewServer(Handler(m, testPrefix, NewAccess(peer{0, true}.UID, nil)))
+	s := httptest.NewServer(testHandler(t, m, NewAccess(peer{0, true}.UID, nil)))
 	defer s.Close()
 
 	watch := func(last string) (*bufio.Scanner, func()) {
 		req, _ := http.NewRequestWithContext(t.Context(), "GET", s.URL+testPrefix+"/api/servers/"+id+"/console", nil)
 		req.Header.Set("Last-Event-ID", last)
+		req.Header.Set(adminHeader, "true")
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -214,7 +277,7 @@ func TestTheConsoleSendsItsHistoryThenTheNewLines(t *testing.T) {
 	}
 	sc, stop := watch("")
 	until(sc, "event: reset")
-	until(sc, "GSM: server ready")
+	until(sc, `"text":"ready"`)
 	until(sc, `"state":"running"`)
 	m.Command(t.Context(), id, "ping")
 	seen := until(sc, "pong")
@@ -234,7 +297,8 @@ func TestOnlyTheExactValueTrueMakesAnAdmin(t *testing.T) {
 	admin := func(values ...string) bool {
 		r := httptest.NewRequest("GET", "/", nil)
 		r.Header[adminHeader] = values
-		return a.canEdit(r)
+		u, ok := a.who(r)
+		return ok && a.may(u, RightAdmin, nil)
 	}
 	if !admin("true") {
 		t.Error("true refused")
@@ -250,60 +314,35 @@ func TestOnlyTheExactValueTrueMakesAnAdmin(t *testing.T) {
 	}
 }
 
-func TestSecretsAreOnlyShownToThoseWhoMaySeeThem(t *testing.T) {
+func TestOnlyAnAdminInTheWindowSeesAnything(t *testing.T) {
 	f := newFake()
-	m := startManager(t, t.TempDir(), f)
-	id := create(t, m, CreateRequest{Variables: map[string]string{"SERVER_NAME": "variable-secret"}})
-	waitState(t, m, id, Stopped)
+	m, _ := startManager(t, t.TempDir(), f)
+	id := newServer(t, m)
 	start(t, m, id)
-	if err := m.Command(t.Context(), id, "rcon command-secret"); err != nil {
-		t.Fatal(err)
-	}
 	for name, c := range map[string]struct {
 		peer
-		admin                     []string
-		console, input, variables bool
+		admin []string
+		ok    bool
 	}{
-		"port":                {peer{}, yes, false, false, false},
-		"other local user":    {peer{1000, true}, yes, false, false, false},
-		"window, not admin":   {peer{listedUID, true}, []string{"false"}, true, false, false},
-		"window, no header":   {peer{listedUID, true}, nil, true, false, false},
-		"window of an admin":  {peer{listedUID, true}, yes, true, true, true},
-		"root, as FygoOS may": {peer{0, true}, yes, true, true, true},
+		"port":               {peer{}, yes, false},
+		"other local user":   {peer{1000, true}, yes, false},
+		"window, not admin":  {peer{listedUID, true}, []string{"false"}, false},
+		"window, no header":  {peer{listedUID, true}, nil, false},
+		"window of an admin": {peer{0, true}, yes, true},
 	} {
-		t.Run(name, func(t *testing.T) {
-			s := httptest.NewServer(Handler(m, testPrefix, NewAccess(c.UID, []uint32{listedUID})))
-			defer s.Close()
-			get := func(path string) (int, string) { // what comes in half a second: the console never ends
-				ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
-				defer cancel()
-				req, _ := http.NewRequestWithContext(ctx, "GET", s.URL+testPrefix+path, nil)
-				req.Header[adminHeader] = c.admin
-				resp, err := http.DefaultClient.Do(req)
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer resp.Body.Close()
-				b, _ := io.ReadAll(resp.Body)
-				return resp.StatusCode, string(b)
+		h := testHandler(t, m, NewAccess(c.UID, []uint32{listedUID}))
+		for _, path := range []string{"/api/templates", "/api/servers", "/api/servers/" + id, "/api/servers/0123456789abcdef", "/api/servers/" + id + "/console"} {
+			if c.ok && strings.HasSuffix(path, "console") {
+				continue // it never ends
 			}
-			code, console := get("/api/servers/" + id + "/console")
-			if (code == http.StatusOK) != c.console || strings.Contains(console, "GSM: server ready") != c.console {
-				t.Errorf("console: %d", code)
+			w := request{method: "GET", path: path, admin: c.admin}.send(h)
+			if refused := errorCode(w) == CodeForbidden; refused == c.ok {
+				t.Errorf("%s, %s: %d %s", name, path, w.Code, w.Body)
 			}
-			if strings.Contains(console, "command-secret") != c.input {
-				t.Errorf("typed commands shown: %t", !c.input)
-			}
-			_, list := get("/api/servers")
-			_, one := get("/api/servers/" + id)
-			for what, body := range map[string]string{"list": list, "server": one} {
-				if !strings.Contains(body, `"state":"running"`) || strings.Contains(body, "variable-secret") != c.variables {
-					t.Errorf("%s: %s", what, body)
-				}
-			}
-			if c.console && strings.Contains(console, "variable-secret") != c.variables {
-				t.Errorf("state in the console: %s", console)
-			}
-		})
+		}
+		w := request{method: "GET", path: "/api/runtime", admin: c.admin}.send(h)
+		if got := w.Body.String(); strings.Contains(got, `"canEdit":true`) != c.ok || strings.Contains(got, "engine") != c.ok {
+			t.Errorf("%s, runtime: %s", name, got)
+		}
 	}
 }

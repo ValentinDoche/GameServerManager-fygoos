@@ -12,27 +12,30 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"gameservermanager-fygoos/gsm/wire"
 )
 
 //go:embed ui
 var uiFiles embed.FS
 
 const (
-	maxBody         = 16 << 10
 	requestedWith   = "gameservermanager" // X-Requested-With on changes: forces a CORS preflight cross-site
 	contentSecurity = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; " +
 		"connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'; frame-ancestors 'self'"
-	heartbeat = 15 * time.Second
+	heartbeat    = 25 * time.Second // the nginx of FygoOS cuts a silent connection after 300 s
+	writeTimeout = 15 * time.Second
 )
 
 // Handler serves the UI and the API, under prefix or not (the gateway may strip
-// it). access tells which requests may change something.
-func Handler(m *Manager, prefix string, access *Access) http.Handler {
+// it). Every route of the API goes through guard, but the one that tells the UI
+// who it talks to.
+func Handler(m *Manager, prefix string, access *Access, audit *Audit) http.Handler {
 	ui, err := fs.Sub(uiFiles, "ui")
 	if err != nil {
 		panic(err) // the ui folder is embedded at build time
 	}
-	a := api{m: m, access: access, run: strconv.FormatInt(time.Now().UnixNano(), 36)}
+	a := api{m: m, access: access, audit: audit, run: strconv.FormatInt(time.Now().UnixNano(), 36)}
 	mux := http.NewServeMux()
 	files := http.FileServerFS(ui)
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
@@ -41,62 +44,66 @@ func Handler(m *Manager, prefix string, access *Access) http.Handler {
 		files.ServeHTTP(w, r)
 	})
 	mux.HandleFunc("GET /api/runtime", a.runtime)
-	mux.HandleFunc("GET /api/templates", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, m.opt.Templates) })
-	mux.HandleFunc("GET /api/servers", func(w http.ResponseWriter, r *http.Request) {
-		list := m.Servers()
-		for i := range list {
-			list[i] = a.shown(r, list[i])
-		}
-		writeJSON(w, http.StatusOK, list)
-	})
-	mux.HandleFunc("GET /api/servers/{id}", func(w http.ResponseWriter, r *http.Request) {
-		a.answer(w, r, http.StatusOK)(m.Server(r.PathValue("id")))
-	})
-	mux.HandleFunc("GET /api/servers/{id}/console", a.console)
-
-	mux.HandleFunc("POST /api/servers", a.change(func(w http.ResponseWriter, r *http.Request) {
-		var q CreateRequest
-		if !readJSON(w, r, &q) {
-			return
-		}
-		id, err := m.Create(r.Context(), q)
-		if err != nil {
-			writeError(w, r, err)
-			return
-		}
-		a.answer(w, r, http.StatusCreated)(m.Server(id))
+	mux.HandleFunc("GET /api/templates", a.guard(RightView, func(w http.ResponseWriter, _ *http.Request, _ User) error {
+		writeJSON(w, http.StatusOK, m.Games())
+		return nil
 	}))
-	mux.HandleFunc("DELETE /api/servers/{id}", a.change(func(w http.ResponseWriter, r *http.Request) {
-		if err := m.Delete(r.Context(), r.PathValue("id")); err != nil {
-			writeError(w, r, err)
-			return
+	mux.HandleFunc("GET /api/servers", a.guard(RightView, func(w http.ResponseWriter, _ *http.Request, _ User) error {
+		writeJSON(w, http.StatusOK, m.Servers())
+		return nil
+	}))
+	mux.HandleFunc("GET /api/servers/{id}", a.guard(RightView, func(w http.ResponseWriter, r *http.Request, _ User) error {
+		return a.server(w, r.PathValue("id"), http.StatusOK)
+	}))
+	mux.HandleFunc("GET /api/servers/{id}/console", a.guard(RightConsole, a.console))
+
+	mux.HandleFunc("POST /api/servers", a.change("create", RightAdmin, func(w http.ResponseWriter, r *http.Request, u User) (string, error) {
+		var q CreateRequest
+		if err := readJSON(w, r, &q); err != nil {
+			return "", err
+		}
+		id, err := m.Create(r.Context(), u, q)
+		if err != nil {
+			return id, err
+		}
+		return id, a.server(w, id, http.StatusCreated)
+	}))
+	mux.HandleFunc("DELETE /api/servers/{id}", a.change("delete", RightAdmin, func(w http.ResponseWriter, r *http.Request, _ User) (string, error) {
+		id := r.PathValue("id")
+		if err := m.Delete(r.Context(), id); err != nil {
+			return id, err
 		}
 		w.WriteHeader(http.StatusNoContent)
+		return id, nil
 	}))
-	action := func(do func(r *http.Request, id string) error) http.HandlerFunc {
-		return a.change(func(w http.ResponseWriter, r *http.Request) {
-			if err := do(r, r.PathValue("id")); err != nil {
-				writeError(w, r, err)
-				return
+	for name, do := range map[string]func(r *http.Request, id string) error{
+		"start":   func(r *http.Request, id string) error { return m.Start(r.Context(), id) },
+		"stop":    func(r *http.Request, id string) error { return m.Stop(r.Context(), id) },
+		"kill":    func(r *http.Request, id string) error { return m.Kill(r.Context(), id) },
+		"restart": func(_ *http.Request, id string) error { return m.Restart(id) },
+	} {
+		mux.HandleFunc("POST /api/servers/{id}/"+name, a.change(name, RightPower, func(w http.ResponseWriter, r *http.Request, _ User) (string, error) {
+			id := r.PathValue("id")
+			if err := do(r, id); err != nil {
+				return id, err
 			}
-			a.answer(w, r, http.StatusAccepted)(m.Server(r.PathValue("id")))
-		})
+			return id, a.server(w, id, http.StatusAccepted)
+		}))
 	}
-	mux.HandleFunc("POST /api/servers/{id}/start", action(func(r *http.Request, id string) error { return m.Start(r.Context(), id) }))
-	mux.HandleFunc("POST /api/servers/{id}/stop", action(func(_ *http.Request, id string) error { return m.Stop(id, false) }))
-	mux.HandleFunc("POST /api/servers/{id}/restart", action(func(_ *http.Request, id string) error { return m.Restart(id) }))
-	mux.HandleFunc("POST /api/servers/{id}/command", a.change(func(w http.ResponseWriter, r *http.Request) {
+	// The audit says that a command was typed, not which one: it may hold a password.
+	mux.HandleFunc("POST /api/servers/{id}/command", a.change("command", RightConsole, func(w http.ResponseWriter, r *http.Request, _ User) (string, error) {
+		id := r.PathValue("id")
 		var q struct {
 			Command string `json:"command"`
 		}
-		if !readJSON(w, r, &q) {
-			return
+		if err := readJSON(w, r, &q); err != nil {
+			return id, err
 		}
-		if err := m.Command(r.Context(), r.PathValue("id"), q.Command); err != nil {
-			writeError(w, r, err)
-			return
+		if err := m.Command(r.Context(), id, q.Command); err != nil {
+			return id, err
 		}
 		w.WriteHeader(http.StatusNoContent)
+		return id, nil
 	}))
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -113,7 +120,7 @@ func Handler(m *Manager, prefix string, access *Access) http.Handler {
 		}
 		// No redirect to a cleaned path: it would lose the prefix.
 		if p := r2.URL.Path; path.Clean(p) != strings.TrimSuffix(p, "/") && p != "/" {
-			writeError(w, r, fail(CodeNotFound, nil))
+			writeError(w, r, wire.Fail(wire.CodeNotFound, nil))
 			return
 		}
 		mux.ServeHTTP(w, r2)
@@ -123,7 +130,71 @@ func Handler(m *Manager, prefix string, access *Access) http.Handler {
 type api struct {
 	m      *Manager
 	access *Access
+	audit  *Audit
 	run    string // tells the line numbers of this run from those of another
+}
+
+// guard lets a request through when its sender has a right on the server of the
+// path, if any.
+func (a api) guard(right Right, next func(http.ResponseWriter, *http.Request, User) error) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		u, err := a.allowed(r, right)
+		if err == nil {
+			err = next(w, r, u)
+		}
+		if err != nil {
+			writeError(w, r, err)
+		}
+	}
+}
+
+func (a api) allowed(r *http.Request, right Right) (User, error) {
+	u, ok := a.access.who(r)
+	if !ok {
+		return u, wire.Fail(CodeForbidden, nil)
+	}
+	id := r.PathValue("id")
+	if id == "" {
+		if !a.access.may(u, right, nil) {
+			return u, wire.Fail(CodeForbidden, nil)
+		}
+		return u, nil
+	}
+	rec, err := a.m.record(id)
+	if !a.access.may(u, right, &rec) { // before "not found": that would tell which ids exist
+		return u, wire.Fail(CodeForbidden, nil)
+	}
+	return u, err
+}
+
+// change is guard for what changes something: only from our own page, and
+// written in the audit log. next returns the id of the server.
+func (a api) change(action string, right Right, next func(http.ResponseWriter, *http.Request, User) (string, error)) http.HandlerFunc {
+	guarded := a.guard(right, func(w http.ResponseWriter, r *http.Request, u User) error {
+		id, err := next(w, r, u)
+		a.audit.Add(u, action, id, err)
+		return err
+	})
+	return func(w http.ResponseWriter, r *http.Request) {
+		if v := r.Header.Values("X-Requested-With"); len(v) != 1 || v[0] != requestedWith {
+			writeError(w, r, wire.Fail(CodeMissingHeader, nil))
+			return
+		}
+		if !sameOrigin(r) {
+			writeError(w, r, wire.Failf(CodeBadOrigin, "Origin %.100q, Host %.100q, Sec-Fetch-Site %.40q", r.Header.Get("Origin"), r.Host, r.Header.Get("Sec-Fetch-Site")))
+			return
+		}
+		guarded(w, r)
+	}
+}
+
+func (a api) server(w http.ResponseWriter, id string, status int) error {
+	v, err := a.m.Server(id)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, status, v)
+	return nil
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -139,81 +210,47 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 }
 
 func writeError(w http.ResponseWriter, r *http.Request, err error) {
-	code := codeOf(err)
-	if code != CodeForbidden && code != CodeMissingHeader && code != CodeNotFound {
+	code := wire.CodeOf(err)
+	if code != CodeForbidden && code != CodeMissingHeader && code != wire.CodeNotFound {
 		log.Printf("%s %.200q: %v", r.Method, r.URL.Path, err)
 	}
-	writeJSON(w, messages[code].status, map[string]Problem{"error": problem(code)})
+	writeJSON(w, messages[code].status, map[string]*Problem{"error": problem(code)})
 }
 
-// shown takes the settings of the game out of what others than admins get.
-func (a api) shown(r *http.Request, v ServerView) ServerView {
-	if !a.access.canEdit(r) {
-		v.Variables = nil
-	}
-	return v
+func readJSON(w http.ResponseWriter, r *http.Request, v any) error {
+	return wire.Decode(http.MaxBytesReader(w, r.Body, wire.MaxBody), v)
 }
 
-func (a api) answer(w http.ResponseWriter, r *http.Request, status int) func(ServerView, error) {
-	return func(v ServerView, err error) {
-		if err != nil {
-			writeError(w, r, err)
-			return
-		}
-		writeJSON(w, status, a.shown(r, v))
-	}
-}
-
-func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody))
-	dec.DisallowUnknownFields()
-	err := dec.Decode(v)
-	if err == nil {
-		if _, more := dec.Token(); more != io.EOF {
-			err = fmt.Errorf("something after the JSON")
-		}
-	}
-	if err != nil {
-		writeError(w, r, fail(CodeBadRequest, err))
-		return false
-	}
-	return true
-}
-
-// change lets a request through only from the FygoOS window of an admin.
-func (a api) change(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if v := r.Header.Values("X-Requested-With"); len(v) != 1 || v[0] != requestedWith {
-			writeError(w, r, fail(CodeMissingHeader, nil))
-			return
-		}
-		if !a.access.canEdit(r) {
-			writeError(w, r, fail(CodeForbidden, nil))
-			return
-		}
-		next(w, r)
-	}
-}
-
+// runtime tells the UI whether its user is an admin; the rest is for admins.
 func (a api) runtime(w http.ResponseWriter, r *http.Request) {
-	out := struct {
-		Reachable bool        `json:"reachable"`
-		CanEdit   bool        `json:"canEdit"`
-		CanRead   bool        `json:"canRead"` // the consoles
-		Engine    *EngineInfo `json:"engine,omitempty"`
-		DiskFree  *int64      `json:"disk_free_mb,omitempty"` // where the servers are
-		DiskMode  string      `json:"diskMode"`               // watched: measured now and then; strict would be a quota
-		Error     *Problem    `json:"error,omitempty"`
-	}{DiskMode: "watched", CanEdit: a.access.canEdit(r), CanRead: a.access.canRead(r)}
-	if free, ok := a.m.opt.DiskFree(a.m.store.dir); ok {
-		out.DiskFree = &free
+	type engine struct {
+		Version  string  `json:"version"`
+		Arch     string  `json:"arch"`
+		CPUs     float64 `json:"cpus"`
+		MemoryMB int64   `json:"memory_mb"`
 	}
-	info, err := a.m.Info(r.Context())
+	var out struct {
+		Reachable bool     `json:"reachable"`
+		CanEdit   bool     `json:"canEdit"`
+		CanRead   bool     `json:"canRead"`
+		Engine    *engine  `json:"engine,omitempty"`
+		DiskFree  *int64   `json:"disk_free_mb,omitempty"` // where the servers are
+		DiskMode  string   `json:"diskMode,omitempty"`
+		Error     *Problem `json:"error,omitempty"`
+	}
+	u, ok := a.access.who(r)
+	if !ok || !a.access.may(u, RightView, nil) {
+		out.Error = problem(CodeForbidden)
+		writeJSON(w, http.StatusOK, out)
+		return
+	}
+	out.CanRead, out.CanEdit = true, a.access.may(u, RightAdmin, nil)
+	v, err := a.m.broker.Runtime(r.Context())
 	if err != nil {
-		p := problem(codeOf(err))
-		out.Error = &p
+		out.Error = problem(wire.CodeOf(err))
 	} else {
-		out.Reachable, out.Engine = true, &info
+		out.Reachable, out.DiskFree, out.DiskMode = true, v.DiskFree, v.DiskMode
+		out.Engine = &engine{v.Version, v.Arch, v.CPUs, v.MemoryMB}
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -221,26 +258,25 @@ func (a api) runtime(w http.ResponseWriter, r *http.Request) {
 // console sends the history, then each new line and each change of state. A
 // browser that comes back gives the last line it has; "reset" tells it to empty
 // its screen when that line belongs to another run of the app.
-func (a api) console(w http.ResponseWriter, r *http.Request) {
-	if !a.access.canRead(r) {
-		writeError(w, r, fail(CodeForbidden, nil))
-		return
-	}
-	admin := a.access.canEdit(r)
+func (a api) console(w http.ResponseWriter, r *http.Request, u User) error {
 	id := r.PathValue("id")
-	c, err := a.m.console(id)
+	s, err := a.m.get(id)
 	if err != nil {
-		writeError(w, r, err)
-		return
+		return err
 	}
+	rec, err := a.m.record(id)
+	if err != nil {
+		return err
+	}
+	// What an admin typed may be a password.
+	typed := a.access.may(u, RightAdmin, &rec)
 	var after uint64
 	if run, n, ok := strings.Cut(r.Header.Get("Last-Event-ID"), "-"); ok && run == a.run {
 		after, _ = strconv.ParseUint(n, 10, 64)
 	}
-	history, next, stop, ok := c.Watch(after)
+	history, next, stop, ok := s.console.Watch(after, u.Admin)
 	if !ok {
-		http.Error(w, "too many viewers", http.StatusServiceUnavailable)
-		return
+		return wire.Fail(CodeViewers, nil)
 	}
 	defer stop()
 	h := w.Header()
@@ -253,7 +289,7 @@ func (a api) console(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return false
 		}
-		rc.SetWriteDeadline(time.Now().Add(heartbeat)) //nolint:errcheck // not in tests
+		rc.SetWriteDeadline(time.Now().Add(writeTimeout)) //nolint:errcheck // not in tests
 		if eventID != "" {
 			fmt.Fprintf(w, "id: %s\n", eventID)
 		}
@@ -261,8 +297,8 @@ func (a api) console(w http.ResponseWriter, r *http.Request) {
 		return err == nil
 	}
 	line := func(l Line) bool {
-		if l.Stream == "input" && !admin {
-			return true // what an admin typed may be a password
+		if l.Stream == "input" && !typed {
+			return true
 		}
 		return send("line", a.run+"-"+strconv.FormatUint(l.N, 10), l)
 	}
@@ -271,7 +307,7 @@ func (a api) console(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, l := range history {
 		if !line(l) {
-			return
+			return nil
 		}
 	}
 	var shown string
@@ -282,7 +318,6 @@ func (a api) console(w http.ResponseWriter, r *http.Request) {
 			rc.Flush() //nolint:errcheck
 			return false
 		}
-		v = a.shown(r, v)
 		if b, _ := json.Marshal(v); string(b) != shown {
 			shown = string(b)
 			if !send("state", "", v) {
@@ -292,7 +327,7 @@ func (a api) console(w http.ResponseWriter, r *http.Request) {
 		return rc.Flush() == nil
 	}
 	if !state() {
-		return
+		return nil
 	}
 	tick := time.NewTicker(500 * time.Millisecond)
 	defer tick.Stop()
@@ -300,23 +335,23 @@ func (a api) console(w http.ResponseWriter, r *http.Request) {
 	for {
 		select {
 		case <-r.Context().Done():
-			return
+			return nil
 		case <-a.m.ctx.Done():
-			return
+			return nil
 		case l, open := <-next:
 			if !open || !line(l) || rc.Flush() != nil {
-				return
+				return nil
 			}
 		case <-tick.C:
-			if time.Since(alive) > heartbeat {
+			if time.Since(alive) >= heartbeat {
 				alive = time.Now()
-				rc.SetWriteDeadline(alive.Add(heartbeat)) //nolint:errcheck
+				rc.SetWriteDeadline(alive.Add(writeTimeout)) //nolint:errcheck
 				if _, err := io.WriteString(w, ": alive\n\n"); err != nil {
-					return
+					return nil
 				}
 			}
 			if !state() {
-				return
+				return nil
 			}
 		}
 	}
