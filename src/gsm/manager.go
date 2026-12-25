@@ -799,6 +799,10 @@ func (m *Manager) Delete(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
+	if !m.adopted { // it may be running: the state is only what was saved
+		m.mu.Unlock()
+		return fail(CodeNoEngine, errors.New("running servers not known yet"))
+	}
 	switch s.state {
 	case Running, Starting, Stopping:
 		m.mu.Unlock()
@@ -816,18 +820,21 @@ func (m *Manager) Delete(ctx context.Context, id string) error {
 		m.mu.Unlock()
 		return fail(CodeMustStop, nil)
 	}
-	cid := s.container
+	before := s.state
 	s.state = Stopping // nothing else may start it now
 	m.mu.Unlock()
 
 	ctx, stop := context.WithTimeout(context.WithoutCancel(ctx), 2*engineTimeout)
 	defer stop()
-	if cid != "" {
-		err = m.opt.Engine.Remove(ctx, cid)
+	if err := m.removeContainers(ctx, s); err != nil {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if s.state == Stopping { // else a running container was found
+			s.state = before
+		}
+		return err
 	}
-	if err == nil {
-		err = m.store.removeFolder(id)
-	}
+	err = m.store.removeFolder(id)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if err != nil {
@@ -836,6 +843,35 @@ func (m *Manager) Delete(ctx context.Context, id string) error {
 	}
 	delete(m.servers, id)
 	return m.save()
+}
+
+// removeContainers asks the engine for the containers of a server instead of
+// trusting what the app remembers. A running one is taken back, so that the user
+// can stop it, and nothing is removed.
+func (m *Manager) removeContainers(ctx context.Context, s *server) error {
+	list, err := m.opt.Engine.List(ctx)
+	if err != nil {
+		return fail(CodeNoEngine, err)
+	}
+	list = slices.DeleteFunc(list, func(c Container) bool { return c.Server != s.ID })
+	for _, c := range list {
+		if !c.Running {
+			continue
+		}
+		log.Printf("server %s: found the container %.12s still running", s.ID, c.ID)
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		s.container, s.state, s.Wanted, s.Crashed, s.DiskFull = c.ID, Starting, true, false, false
+		m.saveOrLog()
+		m.watch(s, c.ID)
+		return fail(CodeMustStop, nil)
+	}
+	for _, c := range list {
+		if err := m.opt.Engine.Remove(ctx, c.ID); err != nil {
+			return fail(CodeDelete, err)
+		}
+	}
+	return nil
 }
 
 func (m *Manager) Info(ctx context.Context) (EngineInfo, error) {

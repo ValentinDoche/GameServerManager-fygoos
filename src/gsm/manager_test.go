@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestAServerIsInstalledStartedStoppedAndDeleted(t *testing.T) {
@@ -370,4 +371,63 @@ func TestABrokenListOfServersIsNotOverwritten(t *testing.T) {
 			t.Error("overwritten")
 		}
 	}
+}
+
+func TestNothingIsDeletedBeforeTheRunningServersAreKnown(t *testing.T) {
+	f, dir := newFake(), t.TempDir()
+	m := startManager(t, dir, f)
+	id := newServer(t, m, 3979)
+	start(t, m, id)
+	m.Close()
+
+	// The app starts while Docker does not answer: the server looks stopped.
+	m, err := New(Options{DataDir: dir, Engine: f, GameUID: 64200, Retry: 5 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(m.Close)
+	wantCode(t, m.Delete(t.Context(), id), CodeNoEngine)
+	if _, err := os.Stat(filepath.Join(dir, "servers", id)); err != nil {
+		t.Error("the folder of a running server was deleted")
+	}
+	m.Run(t.Context())
+	waitState(t, m, id, Running)
+	wantCode(t, m.Delete(t.Context(), id), CodeMustStop)
+}
+
+func TestARunningContainerTheAppLostIsFoundBeforeTheFolderIsDeleted(t *testing.T) {
+	f, dir := newFake(), t.TempDir()
+	m := startManager(t, dir, f)
+	id := newServer(t, m, 3979)
+	folder := filepath.Join(dir, "servers", id)
+	lost, _ := f.Create(t.Context(), Spec{Name: "gsm." + id, Server: id, Role: roleGame, Folder: folder, UID: 1, MemoryMB: 1, CPUs: 1})
+	f.Start(t.Context(), lost)
+	wantCode(t, m.Delete(t.Context(), id), CodeMustStop)
+	if _, err := os.Stat(folder); err != nil {
+		t.Error("the folder of a running server was deleted")
+	}
+	waitState(t, m, id, Running) // so that the user can stop it
+	if err := m.Stop(id, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Delete(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	if f.left() != 0 {
+		t.Error("a container is left")
+	}
+}
+
+func TestNothingIsDeletedWhileTheEngineIsDown(t *testing.T) {
+	f, dir := newFake(), t.TempDir()
+	m := startManager(t, dir, f)
+	id := newServer(t, m, 3979)
+	f.mu.Lock()
+	f.down = errors.New("connection refused")
+	f.mu.Unlock()
+	wantCode(t, m.Delete(t.Context(), id), CodeNoEngine)
+	if _, err := os.Stat(filepath.Join(dir, "servers", id)); err != nil {
+		t.Error("the folder was deleted")
+	}
+	waitState(t, m, id, Stopped)
 }
