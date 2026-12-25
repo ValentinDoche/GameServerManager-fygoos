@@ -192,4 +192,22 @@ The repo says "Native package, no Docker". With this recommendation it would bec
 
 ## Prototype
 
-(Filled in when the prototype is tested.)
+Branch `proto/first-game`, 7 commits, throwaway. One game from install to deletion: OpenTTD 14.1 (GPL v2, no EULA, no account), installed from Debian packages into the server's folder, in `debian:trixie-slim` (amd64 and arm64 in its manifest).
+
+**V**, run on 2026-12-25 against Docker 29.9 in WSL (x86-64), scenario `tests/proto.sh` replayed by the Lead, all checks passing:
+
+- Install with pull progress, start until `running` (detected in the log), console line received by SSE, command sent and its answer read.
+- `docker inspect` of the game container: non-root user, `CapDrop=[ALL]`, `no-new-privileges`, read-only root, CPU, memory (swap equal to memory) and PID limits, one bind mount, bridge network. The install container has the same hardening and needs no root.
+- App killed (`kill -9`) and started again: same container still running, state and console history back.
+- Clean stop on the game's own command (exit code 0, save written), start again from the save.
+- CPU, memory and storage chosen at creation and refused out of bounds. Storage over the limit: server stopped, state `disk_full`, start refused. It is a watch every 10 s, not a quota.
+- Deletion: container and folder gone.
+- Refused: a change through the TCP port, without the admin header, with it twice, without `X-Requested-With`, from another local user on the socket; an id with `../`; a port already taken; a shell expression in a variable.
+- `go vet` and `go test` pass on Windows and Linux; the arm64 binary builds.
+
+**Not tested**: a real FygoOS, ARM64 at run time, a real game client joining, the package scripts (there is no package yet), an OS or Docker update under running servers, the broker split (the prototype is one process, in the group of the Docker socket).
+
+Found on the way:
+- Without root, the app cannot give the files to another user: the games run under the app's uid. A distinct uid for the games needs the root broker.
+- Game containers are on the default bridge: nothing stops a game from reaching the LAN.
+- OpenTTD reads two lines received together on standard input late (the second waits for the next one): the app spaces lines by 250 ms. The cause is outside this repo; the workaround was made while the owner was away and is his to confirm.
