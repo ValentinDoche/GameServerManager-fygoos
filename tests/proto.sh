@@ -236,8 +236,15 @@ win POST "/api/servers/$A/start" >/dev/null
 wait_state "$A" running 40
 
 step "over the storage limit (written by the game's own container)"
+# The broker is killed first, and finds the server again. Then the folder is
+# replaced by a link under the running game: the measure must not follow it.
+stop -9 "$BROKER"; start_broker
+mkdir "$T/decoy" && mv "$SERVERS" "$SERVERS.old" && mkdir "$SERVERS" && ln -s "$T/decoy" "$SERVERS/$A"
 docker exec "$(container "$A")" sh -c 'mkdir -p /data/locked/in && touch /data/locked/in/x && chmod 0 /data/locked/in /data/locked && head -c 600M /dev/zero > /data/big'
+t=$SECONDS
 wait_state "$A" disk_full 60
+t=$((SECONDS - t)); [ $t -le 20 ] && ok "stopped $t s after the write" || bad "stopped only $t s after the write"
+rm -r "$SERVERS" && mv "$SERVERS.old" "$SERVERS"
 win GET "/api/servers/$A" | sed 's/^/     /'
 has "start refused" "$(win POST "/api/servers/$A/start")" '"disk_full"'
 

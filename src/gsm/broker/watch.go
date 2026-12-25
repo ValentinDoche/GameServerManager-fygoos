@@ -81,6 +81,9 @@ func (b *Broker) view(s *server, c Container, has bool) wire.Server {
 		at := c.StartedAt
 		v.Started = &at
 	}
+	if !game || !c.Running {
+		v.Usage.CPU, v.Usage.MemoryMB = nil, nil // of its last run
+	}
 	if game && !c.Running {
 		v.ExitCode, v.OutOfMemory = &c.ExitCode, c.OOMKilled
 	}
@@ -126,6 +129,10 @@ func (b *Broker) check(ctx context.Context) error {
 			log.Printf("server %s: still running after it was asked to stop", s.ID)
 			b.wg.Go(func() { b.Stop(b.ctx, s.ID) }) //nolint:errcheck // looked at again
 		}
+		if c.Running && c.Role == roleGame && !s.asking {
+			s.asking = true
+			b.wg.Go(func() { b.stats(s, c.ID) })
+		}
 		active := c.Running || s.busy == wire.Installing
 		if s.measuring || s.busy == wire.Removing || (s.measured && !active) {
 			continue // a stopped server does not wake the disk
@@ -144,25 +151,19 @@ func (b *Broker) endInstall(cid string) {
 	}
 }
 
+// measure looks at the storage of a server, and stops it over its limit. It asks
+// Docker nothing before that: an engine that is slow to give its figures must not
+// leave a game more time to fill the disk.
 func (b *Broker) measure(s *server, c Container, active bool) {
 	bytes, err := b.meter.Used(b.ctx, s.ID)
-	if err != nil && (b.ctx.Err() != nil || errors.Is(err, fs.ErrNotExist)) {
-		b.mu.Lock()
-		s.measuring = false
-		b.mu.Unlock()
-		return // closing, or being deleted
-	}
-	usage := wire.Usage{DiskMB: bytes >> 20}
-	if c.Running && c.Role == roleGame {
-		ctx, cancel := context.WithTimeout(b.ctx, engineTimeout)
-		if cpu, memory, err := b.opt.Engine.Stats(ctx, c.ID); err == nil {
-			memory >>= 20
-			usage.CPU, usage.MemoryMB = &cpu, &memory
-		}
-		cancel()
-	}
+	gone := err != nil && (b.ctx.Err() != nil || errors.Is(err, fs.ErrNotExist)) // closing, or being deleted
 	b.mu.Lock()
-	s.usage, s.measuring, s.measured = usage, false, !active
+	s.measuring = false
+	if gone {
+		b.mu.Unlock()
+		return
+	}
+	s.usage.DiskMB, s.measured = bytes>>20, !active
 	over := err != nil || bytes > s.DiskMB<<20
 	if over && s.busy == wire.Installing {
 		s.over = true
@@ -173,9 +174,23 @@ func (b *Broker) measure(s *server, c Container, active bool) {
 	if !stop {
 		return
 	}
-	log.Printf("server %s: %d MB of %d (%v): stopping it", s.ID, usage.DiskMB, s.DiskMB, err)
+	log.Printf("server %s: %d MB of %d (%v): stopping it", s.ID, bytes>>20, s.DiskMB, err)
 	if err := b.stop(b.ctx, s.ID, func(r *Record) { r.Wanted, r.DiskFull = false, true }, overGrace); err != nil {
 		log.Printf("server %s: over its storage limit: %v", s.ID, err)
+	}
+}
+
+// stats reads the processor and the memory of a running game.
+func (b *Broker) stats(s *server, cid string) {
+	ctx, cancel := context.WithTimeout(b.ctx, engineTimeout)
+	defer cancel()
+	cpu, memory, err := b.opt.Engine.Stats(ctx, cid)
+	memory >>= 20
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	s.asking, s.usage.CPU, s.usage.MemoryMB = false, nil, nil
+	if err == nil {
+		s.usage.CPU, s.usage.MemoryMB = &cpu, &memory
 	}
 }
 

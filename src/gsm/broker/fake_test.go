@@ -32,6 +32,7 @@ type fakeEngine struct {
 	networks   map[string]string // server by id
 	stops      []time.Duration
 	onCreate   func()
+	noStats    bool // Stats never answers
 }
 
 type fakeContainer struct {
@@ -226,7 +227,11 @@ func (f *fakeEngine) RemoveNetworks(_ context.Context, server string) error {
 	return nil
 }
 
-func (f *fakeEngine) Stats(context.Context, string) (float64, int64, error) {
+func (f *fakeEngine) Stats(ctx context.Context, _ string) (float64, int64, error) {
+	if f.noStats {
+		<-ctx.Done()
+		return 0, 0, ctx.Err()
+	}
 	return 0.5, 100 << 20, nil
 }
 

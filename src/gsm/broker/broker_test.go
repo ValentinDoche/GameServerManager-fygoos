@@ -30,8 +30,13 @@ func TestAServerIsInstalledStartedStoppedAndDeleted(t *testing.T) {
 	wantCode(t, b.DeleteFiles(t.Context(), id), wire.CodeMustStop)
 	var log string
 	ok(t, b.Input(t.Context(), id, "ping"))
+	for deadline := time.Now().Add(10 * time.Second); b.Servers(t.Context())[0].Usage.CPU == nil; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("no figures of a running game")
+		}
+	}
 	ok(t, b.Stop(t.Context(), id))
-	if s := waitPhase(t, b, id, wire.Stopped); s.ExitCode == nil || *s.ExitCode != 0 {
+	if s := waitPhase(t, b, id, wire.Stopped); s.ExitCode == nil || *s.ExitCode != 0 || s.Usage.CPU != nil {
 		t.Errorf("exit code %v, want 0", s.ExitCode)
 	}
 	ok(t, b.Log(t.Context(), id, time.Time{}, func(string) {}, func(c wire.Chunk) { log += string(c.Data) }))
@@ -206,6 +211,17 @@ func TestAServerOverItsStorageLimitIsStoppedQuickly(t *testing.T) {
 	m.err = errBounds // can't be measured: over the limit
 	m.mu.Unlock()
 	waitPhase(t, b, id, wire.DiskFull)
+}
+
+func TestAServerOverItsStorageLimitIsStoppedEvenIfDockerGivesNoFigures(t *testing.T) {
+	f, m := newFake(), &fakeMeter{}
+	f.noStats = true
+	b, _ := startBroker(t, options(t.TempDir(), f, m))
+	id := running(t, b, 3979)
+	m.set(id, 1001)
+	if s := waitPhase(t, b, id, wire.DiskFull); s.Usage.DiskMB != 1001 {
+		t.Errorf("%+v", s.Usage)
+	}
 }
 
 func TestASlowMeasureDoesNotHoldTheOtherServers(t *testing.T) {

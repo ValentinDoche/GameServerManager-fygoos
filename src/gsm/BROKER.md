@@ -118,7 +118,16 @@ NAS itself, set in `Network` in `docker.go` before the first start.
 10 seconds it adds up the allocated blocks of a running server, one measure at a
 time per server, 64 folders deep, one million files and 20 seconds at most. What
 cannot be read or goes over these bounds counts as over the limit. The server is
-then stopped: its own stop command, 5 seconds, `SIGKILL`.
+then stopped: its own stop command, 5 seconds, `SIGKILL`. The measure does not wait
+for the other questions to Docker (processor, memory).
+
+How long a game may stay over its limit: up to 10 seconds until the next measure,
+the time of the measure (under a second for a few thousand files; twice if the
+game went over just after a measure had passed), then 5 seconds at most to stop:
+about 15 seconds. At worst, a folder made to be slow to read takes 20 seconds each
+time: 55 seconds. Longer only while Docker does not answer, since nothing can be
+stopped then, or while the server is already being stopped by the user (the time
+its game is given to save). What it writes meanwhile depends on the disk only.
 
 Known limits: a game can write past its limit between two measures. A deleted file
 that is still open is not counted. A hard link is counted twice.

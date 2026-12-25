@@ -57,6 +57,7 @@ type server struct {
 	usage     wire.Usage
 	measured  bool // since it last ran
 	measuring bool
+	asking    bool          // Docker, for the processor and the memory
 	over      bool          // the installation was cancelled for its size
 	input     chan struct{} // held by who writes a line, see commandGap
 }
