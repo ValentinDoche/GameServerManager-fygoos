@@ -401,11 +401,11 @@ func bindings(t *Template, r Record) []PortBinding {
 
 func (m *Manager) install(ctx context.Context, s *server, t *Template, image string) {
 	err := m.runInstall(ctx, s, t, image)
-	size, serr := m.store.size(s.ID)
+	size, _ := m.store.size(s.ID) // what can be read of it
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	s.usage.DiskMB = size >> 20
-	if s.overDisk || (err == nil && serr == nil && size > s.DiskMB<<20) {
+	if s.overDisk || (err == nil && size > s.DiskMB<<20) {
 		err = fail(CodeDiskFull, err)
 	}
 	if m.ctx.Err() != nil {
@@ -545,7 +545,8 @@ func (m *Manager) launch(ctx context.Context, s *server, old string) (string, er
 	if err != nil {
 		return "", fail(CodeStart, err)
 	}
-	if size, err := m.store.size(s.ID); err == nil && size > s.DiskMB<<20 {
+	// What can't be read is not counted, but the rest is enough to say no.
+	if size, _ := m.store.size(s.ID); size > s.DiskMB<<20 {
 		return "", fail(CodeDiskFull, fmt.Errorf("%d MB of %d", size>>20, s.DiskMB))
 	}
 	if old != "" {

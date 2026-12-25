@@ -489,3 +489,16 @@ func TestAServerHalfDeletedCannotBeStartedButCanBeDeletedAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestALockedFolderDoesNotHideAServerOverItsStorageLimit(t *testing.T) {
+	ordinary(t)
+	dir := t.TempDir()
+	m := startManager(t, dir, newFake())
+	id := create(t, m, CreateRequest{DiskMB: new(int64(800))})
+	waitState(t, m, id, Stopped)
+	fill(t, dir, id, 801)
+	if err := os.Mkdir(filepath.Join(dir, "servers", id, "locked"), 0); err != nil {
+		t.Fatal(err)
+	}
+	wantCode(t, m.Start(t.Context(), id), CodeDiskFull)
+}
