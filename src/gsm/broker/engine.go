@@ -40,6 +40,8 @@ type Engine interface {
 	List(ctx context.Context) ([]Container, error) // only those with our label
 	// Network returns the network of a server, made if needed.
 	Network(ctx context.Context, server string) (id string, err error)
+	// Networks names the networks of ours.
+	Networks(ctx context.Context) ([]string, error)
 	// RemoveNetworks removes the network of a server, or of all when it is "".
 	RemoveNetworks(ctx context.Context, server string) error
 	// Logs calls each with the output since a time, until the container stops,

@@ -412,6 +412,15 @@ func (d *Docker) Network(ctx context.Context, server string) (string, error) {
 	return out.ID, err
 }
 
+func (d *Docker) Networks(ctx context.Context) ([]string, error) {
+	list, err := d.networks(ctx, "")
+	var names []string
+	for _, n := range list {
+		names = append(names, "gsm-"+n.Labels[labelServer])
+	}
+	return names, err
+}
+
 func (d *Docker) RemoveNetworks(ctx context.Context, server string) error {
 	list, err := d.networks(ctx, server)
 	for _, n := range list {

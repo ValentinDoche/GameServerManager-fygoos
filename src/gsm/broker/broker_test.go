@@ -360,8 +360,59 @@ func TestCleanupStopsAndRemovesEverythingButTheFiles(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "servers", id)); err != nil {
 		t.Error("the files are gone")
 	}
+}
+
+// stuck is Docker when it fails to remove, or goes away in the middle.
+type stuck struct {
+	*fakeEngine
+	containers, networks, goes bool
+}
+
+func (s stuck) Remove(ctx context.Context, id string) error {
+	if s.goes {
+		s.fakeEngine.mu.Lock()
+		s.down = errors.New("gone")
+		s.fakeEngine.mu.Unlock()
+	}
+	if s.containers {
+		return errors.New("device busy")
+	}
+	return s.fakeEngine.Remove(ctx, id)
+}
+
+func (s stuck) RemoveNetworks(ctx context.Context, server string) error {
+	if s.networks {
+		return errors.New("has active endpoints")
+	}
+	return s.fakeEngine.RemoveNetworks(ctx, server)
+}
+
+func TestCleanupOnlySucceedsWhenDockerSaysThatNothingIsLeft(t *testing.T) {
+	for name, c := range map[string]struct {
+		stuck
+		unknown bool
+		want    string
+	}{
+		"container left":        {stuck{containers: true}, false, "container "},
+		"network left":          {stuck{networks: true}, false, "network gsm-"},
+		"Docker goes meanwhile": {stuck{goes: true}, true, ""},
+	} {
+		f := newFake()
+		b, stop := startBroker(t, options(t.TempDir(), f, &fakeMeter{}))
+		id := running(t, b, 3979)
+		stop()
+		c.fakeEngine = f
+		err := Cleanup(t.Context(), c.stuck, b.opt.Games, 2*time.Second)
+		if err == nil || errors.Is(err, ErrNoAnswer) != c.unknown || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v", name, err)
+		}
+		if !c.unknown && !strings.Contains(err.Error(), id) {
+			t.Errorf("%s: %v does not say which server", name, err)
+		}
+	}
+	f := newFake()
 	f.down = errors.New("no Docker")
-	if Cleanup(t.Context(), f, b.opt.Games, time.Second) == nil {
-		t.Error("no error without Docker")
+	if err := Cleanup(t.Context(), f, nil, time.Second); !errors.Is(err, ErrNoAnswer) {
+		t.Errorf("without Docker: %v", err)
 	}
 }

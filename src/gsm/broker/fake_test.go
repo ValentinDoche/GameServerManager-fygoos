@@ -202,6 +202,15 @@ func (f *fakeEngine) Network(_ context.Context, server string) (string, error) {
 	return id, nil
 }
 
+func (f *fakeEngine) Networks(context.Context) (names []string, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, s := range f.networks {
+		names = append(names, "gsm-"+s)
+	}
+	return names, f.down
+}
+
 func (f *fakeEngine) RemoveNetworks(_ context.Context, server string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()

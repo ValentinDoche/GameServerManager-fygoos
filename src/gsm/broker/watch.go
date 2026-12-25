@@ -3,9 +3,11 @@ package broker
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log"
 	"slices"
+	"strings"
 	"time"
 
 	"gameservermanager-fygoos/gsm/wire"
@@ -177,14 +179,19 @@ func (b *Broker) measure(s *server, c Container, active bool) {
 	}
 }
 
+// ErrNoAnswer says that Docker did not tell what is there: servers may still run.
+var ErrNoAnswer = errors.New("Docker does not answer, nobody knows if servers are left")
+
 // Cleanup stops and removes every container and network with our label, for the
-// real removal of the app. It touches no folder.
+// real removal of the app. It touches no folder. The caller may delete the files
+// after it, so no error means only one thing: Docker was asked again at the end,
+// and nothing of ours is left. An error is ErrNoAnswer, or names what is left.
 func Cleanup(ctx context.Context, e Engine, games []*Template, timeout time.Duration) error {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	list, err := e.List(ctx)
 	if err != nil {
-		return err
+		return errors.Join(ErrNoAnswer, err)
 	}
 	errs := make(chan error)
 	for _, c := range list {
@@ -220,5 +227,33 @@ func Cleanup(ctx context.Context, e Engine, games []*Template, timeout time.Dura
 	}
 	rctx, cancel2 := context.WithTimeout(context.WithoutCancel(ctx), engineTimeout)
 	defer cancel2()
-	return errors.Join(all, e.RemoveNetworks(rctx, ""))
+	all = errors.Join(all, e.RemoveNetworks(rctx, ""))
+	left, err := leftovers(rctx, e)
+	if err != nil {
+		return errors.Join(ErrNoAnswer, err, all)
+	}
+	if len(left) > 0 {
+		return errors.Join(fmt.Errorf("still there: %s", strings.Join(left, ", ")), all)
+	}
+	return nil
+}
+
+// leftovers names the containers and networks of ours that Docker still has.
+func leftovers(ctx context.Context, e Engine) ([]string, error) {
+	var left []string
+	list, err := e.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range list {
+		left = append(left, fmt.Sprintf("container %.12s of server %s", c.ID, c.Server))
+	}
+	networks, err := e.Networks(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, n := range networks {
+		left = append(left, "network "+n)
+	}
+	return left, nil
 }

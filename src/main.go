@@ -46,8 +46,19 @@ func main() {
 		os.Exit(2)
 	}
 	if err := run(ctx, os.Args[2:]); err != nil {
-		log.Fatalf("%s: %v", os.Args[1], err)
+		log.Printf("%s: %v", os.Args[1], err)
+		var e *exit
+		if errors.As(err, &e) {
+			os.Exit(e.code)
+		}
+		os.Exit(1)
 	}
+}
+
+// exit is an error with an exit code of its own.
+type exit struct {
+	code int
+	error
 }
 
 func parse(f *flag.FlagSet, args []string) error {
@@ -164,20 +175,23 @@ func runServe(ctx context.Context, args []string) error {
 	return err
 }
 
-// runCleanup always succeeds: the removal of the app goes on.
+// runCleanup exits with 0 only when Docker says that nothing of ours is left: the
+// removal of the app may delete the files after it. 1: something is left. 2: Docker
+// does not answer, or the command is wrong: nobody knows.
 func runCleanup(ctx context.Context, args []string) error {
-	f := flag.NewFlagSet("cleanup", flag.ExitOnError)
+	f := flag.NewFlagSet("cleanup", flag.ExitOnError) // it exits with 2
 	docker := f.String("docker", dockerSocket, "Unix socket of the Docker Engine")
 	timeout := f.Duration("timeout", time.Minute, "time to let the servers stop")
 	if err := parse(f, args); err != nil {
-		return err
+		return &exit{2, err}
 	}
 	games, err := broker.Templates()
-	if err == nil {
-		err = broker.Cleanup(ctx, broker.NewDocker(*docker), games, *timeout)
-	}
 	if err != nil {
-		log.Printf("cleanup: %v", err)
+		return &exit{2, err}
 	}
-	return nil
+	err = broker.Cleanup(ctx, broker.NewDocker(*docker), games, *timeout)
+	if errors.Is(err, broker.ErrNoAnswer) {
+		return &exit{2, err}
+	}
+	return err
 }
