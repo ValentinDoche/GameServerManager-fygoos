@@ -207,6 +207,20 @@ Branch `proto/first-game`, 7 commits, throwaway. One game from install to deleti
 
 **Not tested**: a real FygoOS, ARM64 at run time, a real game client joining, the package scripts (there is no package yet), an OS or Docker update under running servers, the broker split (the prototype is one process, in the group of the Docker socket).
 
+Security QC of the prototype (independent, real attacks in WSL): no change without rights, no path escape, no injection, and the container hardening held. What it showed, as requirements for V1:
+
+- The storage limit must be a real quota. A watch on the folder size can be blinded by the game (unreadable folders, deleted files kept open, very deep trees) and stops too late on a fast writer. Until a quota exists: count allocated blocks, bound the walk in depth, files and time, treat an unreadable folder as over the limit, kill quickly once over, keep a reserve of free space.
+- No action that deletes files before the app has found its containers again.
+- A game can make its own folder hard to delete: deletion restores rights without following links, and a failed deletion blocks the server.
+- The TCP port gives no console, no variables and no typed commands. Typed commands go to admins only.
+- The admin header is accepted on one exact value, read on a real FygoOS.
+- Game containers reach the host and the LAN on the default bridge: a network per server plus filtering, with the owner's agreement on firewall rules.
+- A uid for the games distinct from the app's, which needs the root broker.
+- Limits promised to all servers are summed against the NAS (CPU, memory, disk).
+- Images pinned by digest; `servers.json` keeps its previous version; a quota of console readers per origin.
+
+The first four points are being fixed on the prototype branch; the others depend on the architecture.
+
 Found on the way:
 - Without root, the app cannot give the files to another user: the games run under the app's uid. A distinct uid for the games needs the root broker.
 - Game containers are on the default bridge: nothing stops a game from reaching the LAN.
