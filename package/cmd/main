@@ -104,13 +104,55 @@ docker_answers() {
   [ "$(curl -s -m 5 --unix-socket "$DOCKER_SOCK" http://docker/_ping 2>/dev/null)" = OK ]
 }
 
+# Print the ACL of a folder in one line, if this NAS has the tool. With an ACL, the
+# group digit of the mode is its mask, not what the group may do.
+acl() { # real path
+  ! command -v getfacl >/dev/null || printf ', acl: %s' "$(getfacl -ncpE -- "$1" 2>&1 | xargs)"
+}
+
 # For scripts.log: the rights of a folder, and what the user of the web server
 # may really do there. FygoOS has access rules that the mode does not show.
 log_rights() { # when, real path
   local may
   # shellcheck disable=SC2016
   may="$("${AS_WEB[@]}" bash -c 'for o in r w x; do if test "-$o" "$1"; then printf %s "$o"; else printf -- -; fi; done' _ "$2" 2>/dev/null)"
-  log "$1: $2: $(rights "$2"), user ${WEB_ID} may: ${may:-unknown}"
+  log "$1: $2: $(rights "$2"), user ${WEB_ID} may: ${may:-unknown}$(acl "$2")"
+}
+
+# For scripts.log: the same as log_rights, but by doing it. Until we know what a
+# volume of FygoOS really refuses: test -x says yes there on folders of mode 0.
+# The web server, a game server, and the owner of the last folder try files in
+# folders of mode 700. With ordinary rights each answer is "no", the one of the
+# owner too: servers/, above, stops it. "control" must be "yes": a file open to
+# all. Never stops a start.
+probe() { # servers folder
+  local dir id as made=()
+  log "ready: probe: volume $(findmnt -no FSTYPE,OPTIONS -T "$1" 2>&1 | head -n 1)"
+  rm -rf -- "$1"/.probe.* "${VAR_DIR}"/broker/.probe.* # left by a start that was killed
+  dir="$(mktemp -d "$1/.probe.XXXXXX")" || { log "ready: probe: cannot make a folder in $1"; return 0; }
+  for as in "$1" "${VAR_DIR}/broker" "$dir"; do
+    made+=("$as/.probe.0644" "$as/.probe.0600")
+    echo probe > "$as/.probe.0644"; echo probe > "$as/.probe.0600"
+    chmod 0644 "$as/.probe.0644"; chmod 0600 "$as/.probe.0600"
+  done
+  # As the folder of another game server.
+  chown -R "$((GAME_ID + 1)):$((GAME_ID + 1))" "$dir"; chmod 0700 "$dir"
+  log "ready: probe: $dir: $(rights "$dir")$(acl "$dir")"
+  for id in "$WEB_ID" "$GAME_ID" "$((GAME_ID + 1))"; do
+    # AS_WEB with another number.
+    # shellcheck disable=SC2016
+    "${AS_WEB[@]//$WEB_ID/$id}" bash -c '
+      try() { if "${@:2}" >/dev/null 2>&1; then printf " %s=yes" "$1"; else printf " %s=no" "$1"; fi; }
+      create() { : > "$1"; }
+      echo "as $(id -u):$(id -g), groups $(id -G), capabilities $(sed -n "s/^CapEff:[[:space:]]*//p" /proc/self/status),$(try control cat "$1")"
+      for dir in "${@:2}"; do
+        printf "as %s in %s:" "$(id -u)" "$dir"
+        try "read-0644" cat "$dir/.probe.0644"; try "read-0600" cat "$dir/.probe.0600"
+        try list ls "$dir"; try create create "$dir/.probe.new"
+        echo
+      done' _ "${APP_DIR}/ui/config" "$1" "${VAR_DIR}/broker" "$dir" 2>&1 | while IFS= read -r as; do log "ready: probe: $as"; done
+  done
+  rm -rf -- "$dir" "${made[@]}" "$1"/.probe.* "${VAR_DIR}"/broker/.probe.*
 }
 
 # For scripts.log: what FygoOS gives us, before this start changes any right.
@@ -172,6 +214,7 @@ start() {
   ! is_root || take_share "$share"
   secure_folders "$servers"
   for path in "$share" "$servers" "$VAR_DIR" "${VAR_DIR}/broker" "$APP_DIR" "${APP_DIR}/bin" "${APP_DIR}/run"; do log_rights ready "$path"; done
+  ! is_root || probe "$servers"
   rotate "${VAR_DIR}/broker.log"
   rotate "${VAR_DIR}/server.log"
   for path in "$bin" "${VAR_DIR}/web"; do

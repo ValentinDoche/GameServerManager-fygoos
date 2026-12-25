@@ -73,6 +73,11 @@ check "web server cannot write in the folder of the app" no "$(yes as_web touch 
 check "web server cannot replace app.sock" "no no no" "$(yes as_web rm -f "$APP/app.sock") $(yes as_web ln -sfn /tmp "$APP/app.sock") $(yes as_web mv "$APP/run" "$APP/run2")"
 check "folder of the app: root, run/ for the web server only" "0:0 755 $WEB:$WEB 755" "$(stat -c '%u:%g %a' "$APP" "$APP/run" | xargs)"
 check "window answers to a user we do not know" 200 "$(setpriv --reuid=33 --regid=33 --clear-groups curl -s -m 5 -o /dev/null -w '%{http_code}' --unix-socket "$APP/app.sock" http://x/app/gameservermanager/)"
+for id in $WEB $GAME $((GAME + 1)); do
+  check "probe: user $id, without any right" 1 "$(logged "probe: as $id:$id, groups $id, capabilities 0000000000000000, control=yes$")"
+  check "probe: user $id gets nothing" "3 0" "$(logged "probe: as $id in .*: read-0644=no read-0600=no list=no create=no$") $(logged "probe: as $id in .*=yes")"
+done
+check "probe: nothing left" "" "$(find "$SHARE/servers" "$VAR/broker" -name '.probe*')"
 check "web server cannot write to the servers" no "$(yes as_web touch "$SHARE/servers/x")"
 check "logs for root only" 600 "$(stat -c %a "$VAR/broker.log" "$VAR/server.log" | sort -u)"
 check "without Docker: started, said in the log" "$([ "${GSM_TEST_DOCKER:-}" = 1 ] && echo no || echo yes)" "$(yes grep -q 'Docker does not answer' "$VAR/scripts.log")"
