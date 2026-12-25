@@ -149,6 +149,7 @@ const (
 	CodeBadDisk        Code = "bad_disk"
 	CodeOverCPU        Code = "over_cpu" // with what the other servers were promised
 	CodeOverMemory     Code = "over_memory"
+	CodeInstallMemory  Code = "install_memory" // enough to run it, not to install it now
 	CodeOverDisk       Code = "over_disk"
 	CodeTooMany        Code = "too_many_servers"
 	CodeDiskFull       Code = "disk_full"

@@ -512,3 +512,25 @@ func TestEachServerHasAUserOfItsOwnThatIsKeptUntilItsFolderIsGone(t *testing.T) 
 		}
 	}
 }
+
+func TestTheMemoryOfInstallationsIsCountedWhileTheyLast(t *testing.T) {
+	f := newFake() // 4096 MB, and an installation takes 1024
+	f.installing = make(chan struct{})
+	b, _ := startBroker(t, options(t.TempDir(), f, &fakeMeter{}))
+	small := func(port int) wire.Install { q := request(port); q.MemoryMB, q.CPUs = 128, 0.1; return q }
+	var ids []string
+	for i := range 4 {
+		ids = append(ids, wire.NewID())
+		ok(t, b.Install(t.Context(), ids[i], small(4000+i)))
+	}
+	wantCode(t, b.Install(t.Context(), testID, small(4010)), wire.CodeInstallMemory)
+	close(f.installing)
+	for _, id := range ids {
+		waitPhase(t, b, id, wire.Stopped)
+	}
+	ok(t, b.Install(t.Context(), testID, small(4010))) // 4 x 128 + 1024
+	waitPhase(t, b, testID, wire.Stopped)
+	big := small(4011)
+	big.MemoryMB = 4096 - 5*128
+	ok(t, b.Install(t.Context(), wire.NewID(), big)) // more than its installation
+}

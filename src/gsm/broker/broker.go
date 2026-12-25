@@ -362,10 +362,16 @@ func (b *Broker) room(t *Template, q wire.Install, host wire.Runtime) error {
 		return wire.Fail(wire.CodeTooMany, nil)
 	}
 	cpus, memory, disk := q.CPUs, q.MemoryMB, q.DiskMB
+	now := installMemory(t, q.MemoryMB) // while this one and maybe others are being installed
 	ours := t.bindings(q.Ports)
 	for _, o := range b.servers {
 		cpus += o.CPUs
 		memory = addUp(memory, o.MemoryMB)
+		if o.busy == wire.Installing {
+			now = addUp(now, installMemory(b.template(o.Template), o.MemoryMB))
+		} else {
+			now = addUp(now, o.MemoryMB)
+		}
 		disk = addUp(disk, max(0, o.DiskMB-o.usage.DiskMB)) // the rest is not free any more
 		for _, p := range o.Ports {
 			if slices.ContainsFunc(ours, func(b PortBinding) bool { return b.Port == p }) {
@@ -378,6 +384,8 @@ func (b *Broker) room(t *Template, q wire.Install, host wire.Runtime) error {
 		return wire.Failf(wire.CodeOverCPU, "%.2f of %.2f cores", cpus, host.CPUs)
 	case memory > host.MemoryMB:
 		return wire.Failf(wire.CodeOverMemory, "%d of %d MB", memory, host.MemoryMB)
+	case now > host.MemoryMB:
+		return wire.Failf(wire.CodeInstallMemory, "%d of %d MB with the installations", now, host.MemoryMB)
 	case host.DiskFree != nil && disk > *host.DiskFree:
 		return wire.Failf(wire.CodeOverDisk, "%d of %d MB", disk, *host.DiskFree)
 	}
@@ -387,6 +395,15 @@ func (b *Broker) room(t *Template, q wire.Install, host wire.Runtime) error {
 		}
 	}
 	return nil
+}
+
+// installMemory is what a server may take while it is installed: the game itself
+// does not run then.
+func installMemory(t *Template, game int64) int64 {
+	if t == nil || t.Install == nil {
+		return game
+	}
+	return max(game, t.Install.MemoryMB)
 }
 
 func (b *Broker) install(ctx context.Context, s *server, t *Template, image string) {

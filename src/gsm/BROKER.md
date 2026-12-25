@@ -43,7 +43,7 @@ log of the broker.
 | `GET /v1/runtime` | none | Docker does not answer |
 | `GET /v1/templates` | none | |
 | `GET /v1/servers` | none | never: state and usage of every server |
-| `PUT /v1/servers/{id}` (install) | `template`, `variables`, `ports`, `cpu`, `memory_mb`, `disk_mb` | the id exists; the game is unknown or not for this processor; a variable is unknown or does not match its pattern; a port is under 1024, taken by another server or in use on the NAS; a limit is out of range; the limits of all servers together would be more than the NAS has; there are 20 servers |
+| `PUT /v1/servers/{id}` (install) | `template`, `variables`, `ports`, `cpu`, `memory_mb`, `disk_mb` | the id exists; the game is unknown or not for this processor; a variable is unknown or does not match its pattern; a port is under 1024, taken by another server or in use on the NAS; a limit is out of range; the limits of all servers together would be more than the NAS has, with the memory of the installations under way; there are 20 servers |
 | `POST /v1/servers/{id}/start` | none | not installed, already running, busy, over its storage limit |
 | `POST /v1/servers/{id}/stop` | none | not running |
 | `POST /v1/servers/{id}/kill` | none | not running |

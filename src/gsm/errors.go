@@ -38,6 +38,7 @@ var messages = map[wire.Code]struct {
 	wire.CodeBadDisk:        {http.StatusBadRequest, "Invalid storage limit. It must suit the game and fit in the free space."},
 	wire.CodeOverCPU:        {http.StatusConflict, "Not enough cores left: the limits of all your servers together would be more than the NAS has. Lower the CPU limit, or delete a server."},
 	wire.CodeOverMemory:     {http.StatusConflict, "Not enough memory left: the limits of all your servers together would be more than the NAS has. Lower the memory limit, or delete a server."},
+	wire.CodeInstallMemory:  {http.StatusConflict, "Not enough memory left to install this server: an installation needs more than the game itself. Wait for the other installations to end, or delete a server."},
 	wire.CodeOverDisk:       {http.StatusConflict, "Not enough free space left for what your servers may still use. Lower the storage limit, or delete a server."},
 	wire.CodeTooMany:        {http.StatusConflict, "There are too many servers. Delete one first."},
 	wire.CodeBusy:           {http.StatusServiceUnavailable, "Too many requests at the same time. Try again."},
