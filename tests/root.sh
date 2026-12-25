@@ -94,7 +94,9 @@ for id in $WEB $GAME; do
 done
 chgrp $GAME "$SHARE" && chmod 770 "$SHARE"
 refused "shared folder writable by the group of the games" "of the folder $SHARE are too open"
-chgrp $PACKAGE "$SHARE"
+chmod 1770 "$SHARE"
+refused "same with the sticky bit" "of the folder $SHARE are too open"
+chgrp $PACKAGE "$SHARE" && chmod 770 "$SHARE"
 r="$(cmd main start)"; check "shared folder writable by another group: start" 0 "$r"; [ "$r" = 0 ] || dump
 chmod 700 "$SHARE"
 
