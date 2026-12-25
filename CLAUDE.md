@@ -2,7 +2,7 @@
 
 Game Server Manager for FygoOS (fnOS): install, start and manage game servers from the NAS desktop. A 100 % custom app (not the package of an existing app), written in Go, with gateway-fygoos for the UI in the FygoOS window. Repo https://github.com/ValentinDoche/GameServerManager-fygoos, branch `main`. Same package base as the other `*-fygoos` repos; the rules that matter here are all in this file. There is no `../CLAUDE.md`.
 
-Status: design phase. Nothing below "Open decisions" is final until the owner validates it. After each validation, move the decision to its section with its reason, and remove it from "Open decisions".
+Status: first development step (base of V1). Nothing below "Open decisions" is final until the owner validates it. After each validation, move the decision to its section with its reason, and remove it from "Open decisions".
 
 ## Conventions
 
@@ -53,7 +53,7 @@ Status: design phase. Nothing below "Open decisions" is final until the owner va
 ## Manifest
 
 - `maintainer=ValentinD`, own versioning `x.y.z-r`, `platform=all` (one package, arm64 + amd64 binaries), `source=thirdparty`, `checkport=false`, no `service_port`, `ctl_stop=true`.
-- `appname`, `display_name`, `run-as` and the default port: see "Open decisions".
+- `run-as: root` (decided by the owner). `appname`, `display_name` and the port: see "Open decisions".
 - `changelog`: 250 characters at most. `desc`: one sentence, then the "Package repository" link.
 - The `appname` is unique: two packages with the same appname share `/var/apps/<appname>/var`.
 - Root is refused in the official store for a long-running service; fine for manual install.
@@ -118,13 +118,17 @@ Every image in `docs/screenshots/` is taken on FygoOS and renewed by each releas
 
 - 2026-12-25: official logos for every game, Minecraft, Terraria and Valheim included, after the owner was told what their terms say (see `design/mockups/games/SOURCES.md`). Why: the owner's choice, as game server hosts do; the logo only names the game. The app says it is not affiliated with the publishers. The game cards of "Add server" are small.
 
+- 2026-12-25: game servers run in Docker containers, driven through the Engine API; no native servers. The package is `run-as: root` with two processes: a small root broker that owns the Docker socket (a few verbs, builds the container configuration itself, takes no host path, image or Docker option from its caller) and the web server under a user without rights, which never sees the Docker socket. Why: talking to Docker is root on the NAS whatever the way; this keeps that power in a small reviewed part, and root gives a uid for the games distinct from the app's, a real storage quota and network rules. Limits per server (CPU, memory) need Docker. Consequence accepted: no official store (manual install only).
+
 ## Open decisions
 
 Not validated by the owner. Each line: the option taken for now, why, and what a change of mind would cost. Details and sources in `docs/ARCHITECTURE.md`.
 
 Decided by the Lead while the owner was away (2026-12-25), after three independent dev opinions:
 
-- **Docker (question 1)**: game servers run in Docker containers, driven through the Engine API; no native servers. Package `run-as: root` with two processes: a small root broker that owns the Docker socket (a few verbs, builds the container configuration itself) and the web server under a dedicated user. Why: only way to get limits and isolation per server, containers survive an app upgrade, Docker is shipped by FygoOS; the three devs agree. Cost of a change: the engine is behind an interface, but native servers would drop isolation and almost all egg reuse; a rootless variant depends on `join-groups: ["docker"]`, untested. Consequences to validate with it: root is refused in the official store (manual install only), the stricter CI of appvpn-fygoos (actions pinned by commit, Dependabot, owner approval of releases), and a new GitHub description (proposed in `docs/ARCHITECTURE.md`).
+- **CI rules for a root app**: the stricter rules of appvpn-fygoos (actions pinned by commit, Dependabot, owner approval of each release) are not taken for now; this file keeps the common rules. Cost of a change: a few workflow lines.
+- **GitHub description**: still "Native package, no Docker"; new text proposed in `docs/ARCHITECTURE.md`, to be set by the owner.
+
 - **Eggs (question 2)**: our own game model; eggs are an import format, converted, partial, after V1 (PTDL_v2 first). V1 ships 3 to 5 definitions written and tested here, images pinned by digest. Why: an egg gives its author the image, a root script and a shell line, and targets hosting companies. Cost of a change: low if decided before V1 (the model stays close to an egg), high after.
 - **Import (question 3)**: V1 has no import of third-party definitions; only "import an existing server folder" for a built-in game. Egg by file next, admins only, with a review screen; URL last. Cost of a change: the review screen is already in the mockups; LAN isolation of containers must be solved first.
 - **Multi-user (question 4)**: V1 is for FygoOS administrators only, no accounts of our own; `owner_uid`, a rights table (view, console, files, power, admin) and an audit log are in the data model from the start. Cost of a change: rights per user in V1 means UI and tests for each right, not a redesign.
