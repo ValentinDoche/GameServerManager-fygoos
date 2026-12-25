@@ -32,7 +32,8 @@ The mockup in `mockups/` is the reference for the look. This file is the referen
 - Type: system fonts, 14/20 px. Page title 18, card title 15, help 13, table header 12. Code: Consolas, Menlo, monospace, 12.5. No text under 11.
 - Space: 4, 8, 12, 14, 16, 24. Gap between cards 14, 12 in one column. Radius: control 8, card 12.
 - Control height: 36. 44 up to 820 px wide, in landscape on a phone, and on any touch screen (`pointer: coarse`). 42 to 46 in full screen.
-- Game pictures: official logo only when its terms allow it, else a neutral drawing. Always on a neutral or tinted tile, so that it reads in both themes. Files, sources and terms: `mockups/games/SOURCES.md`.
+- Game logos: the official icon of each game, a local file, on a neutral tile so that it reads in both themes. It only names the game: next to the name, never recoloured (greyed only when the game cannot run), never used to dress the app. "Another game" and imported servers have the neutral icon. Sources and terms: `mockups/games/SOURCES.md`.
+- The about text of the app (App Center description and README) says: "Game names and logos belong to their owners. This app is not affiliated with the publishers of the games, and not approved by them."
 
 ## 3. Grid and thresholds
 
@@ -82,7 +83,7 @@ Routes: `#/servers`, `#/add`, `#/add/<game>`, `#/add/import`, `#/add/import/revi
 - States: loading (skeleton), no server, app not answering, runtime unavailable (state "Unknown", actions disabled, cause and action in the notice).
 
 ### Add server
-- Catalogue: a card has the logo, the name, one tag per architecture (`x86-64`, `ARM64`) and the button. Nothing else. Order: Minecraft Java, Terraria, Factorio, Mindustry, Valheim, Another game (neutral icon, no tag), always the last card.
+- Catalogue: a card has the logo, the name, one tag per architecture (`x86-64`, `ARM64`) and the button. Nothing else. The logo is the official one. Order: Minecraft Java, Terraria, Factorio, Mindustry, Valheim, Another game (neutral icon, no tag), always the last card.
 - Card: about 165 px high, 180 px wide at most, logo of 48 px. The grid starts at the top left and cards never stretch. Up to 820 px: one line per game, logo, name and tags, button of 44 px on the right.
 - Under the cards, from 1100 px: How it works, Limits of your servers, Ports in use. They help to choose the resources and the port of the next step. From 1400 px wide and 860 high also: CPU and memory of the NAS over the last hour. Below 1100 px: nothing.
 - On a NAS whose architecture is not in the tags, the game is greyed, after the others and before Another game, without a button, and says "Does not run on this NAS".

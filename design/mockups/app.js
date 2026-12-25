@@ -23,12 +23,12 @@
         ? { ok: false, cause: "The container service of this NAS is not running.", action: "Open App Center, start Docker, then check again." }
         : { ok: true, name: "Docker 28.1" }
     },
-    games: [ // logo: a local file with permission, see games/SOURCES.md. Without it, a neutral drawing.
-      { id: "minecraft", name: "Minecraft Java", arch: ["x86-64", "ARM64"], mem: 2, memMin: 1, cpu: 2, disk: 10, diskMin: 2, licence: "eula", port: 25565, proto: "TCP" },
-      { id: "terraria", name: "Terraria", arch: ["x86-64", "ARM64"], mem: 1, memMin: 0.5, cpu: 1, disk: 2, diskMin: 1, port: 7777, proto: "TCP" },
+    games: [ // logo: a local file, see games/SOURCES.md. Without it, the neutral icon.
+      { id: "minecraft", name: "Minecraft Java", logo: "games/minecraft.png", arch: ["x86-64", "ARM64"], mem: 2, memMin: 1, cpu: 2, disk: 10, diskMin: 2, licence: "eula", port: 25565, proto: "TCP" },
+      { id: "terraria", name: "Terraria", logo: "games/terraria.png", arch: ["x86-64", "ARM64"], mem: 1, memMin: 0.5, cpu: 1, disk: 2, diskMin: 1, port: 7777, proto: "TCP" },
       { id: "factorio", name: "Factorio", logo: "games/factorio.png", arch: ["x86-64", "ARM64"], mem: 2, memMin: 1, cpu: 2, disk: 5, diskMin: 1, port: 34197, proto: "UDP" },
       { id: "mindustry", name: "Mindustry", logo: "games/mindustry.png", arch: ["x86-64", "ARM64"], mem: 0.5, memMin: 0.5, cpu: 1, disk: 2, diskMin: 1, port: 6567, proto: "TCP" },
-      { id: "valheim", name: "Valheim", arch: ["x86-64"], mem: 4, memMin: 2, cpu: 2, disk: 10, diskMin: 3, steam: "No Steam account needed.", port: 2456, proto: "UDP" }
+      { id: "valheim", name: "Valheim", logo: "games/valheim.png", arch: ["x86-64"], mem: 4, memMin: 2, cpu: 2, disk: 10, diskMin: 3, steam: "No Steam account needed.", port: 2456, proto: "UDP" }
     ],
     vars: {
       minecraft: [
@@ -159,10 +159,7 @@
     folder: "M3 6h6l2 2h10v11H3z", file: "M6 3h8l4 4v14H6zM14 3v4h4", download: "M12 4v12M7 11l5 5 5-5M5 20h14",
     upload: "M12 16V4M7 9l5-5 5 5M5 20h14", copy: "M9 9h11v11H9zM5 15H4V4h11v1", edit: "M4 20h4L19 9l-4-4L4 16z",
     warn: "M12 3l10 18H2zM12 10v5M12 18h.01", demo: "M4 7h10M18 7h2M4 17h2M10 17h10M14 5v4M6 15v4",
-    // Neutral pictures, not the logos of the games.
-    minecraft: "M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9", terraria: "M12 21v-7M12 14c-5 0-7-3-6-6 .6-2 3-5 6-5s5.400 3 6 5c1 3-1 6-6 6M12 16l3-2",
-    valheim: "M5 21L16 6M13 3c4 0 7 3 7 7-3 1-6 0-8-3z", factorio: "M12 8.500a3.500 3.500 0 1 0 0 7 3.500 3.500 0 0 0 0-7M12 3v3M12 18v3M3 12h3M18 12h3M5.600 5.600l2.100 2.100M16.300 16.300l2.100 2.100M5.600 18.400l2.100-2.100M16.300 7.700l2.100-2.100",
-    mindustry: "M12 3l8 4.5v9L12 21l-8-4.500v-9zM12 9v6", custom: "M4 8l8-4 8 4v8l-8 4-8-4zM9 12h6"
+    custom: "M4 8l8-4 8 4v8l-8 4-8-4zM9 12h6"
   };
   function add(node, kid) {
     if (kid == null || kid === false) return;
@@ -261,8 +258,8 @@
     return h("span.chip.state", { "data-status": stateOf(s) }, h("i"), stateText(s));
   }
   function tile(id) { // the name is always written next to it, so the picture has an empty alt
-    var g = game(id);
-    return h("span.tile", { "data-game": g.logo ? null : g.id }, g.logo ? h("img", { src: g.logo, alt: "" }) : icon(id));
+    var logo = game(id).logo;
+    return h("span.tile", null, logo ? h("img", { src: logo, alt: "" }) : icon("custom"));
   }
   // Cards for large windows only: nothing in them is needed to finish a task.
   function more() { return h("div.more", null, Array.prototype.slice.call(arguments)); }
