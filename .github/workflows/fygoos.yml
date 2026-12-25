@@ -1,0 +1,55 @@
+name: Test on FygoOS
+
+# Install, open and uninstall the package on a real FygoOS, in a throwaway VM.
+# Publishes nothing: no release, no issue, no commit. The release workflow runs
+# the same test before it publishes.
+on:
+  workflow_dispatch:
+  # Temporary, until the merge into main: GitHub only offers workflow_dispatch
+  # for a workflow that is on the default branch. Remove it then.
+  push:
+    branches: [feat/broker]
+
+permissions:
+  contents: read
+
+# A new try replaces the one under way.
+concurrency:
+  group: fygoos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/go.mod
+          check-latest: true
+          cache: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      - name: Vet and test
+        working-directory: src
+        run: go vet ./... && go test ./...
+
+      - name: Build
+        run: bash build.sh
+
+      # The name that the FygoOS test expects.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages
+          path: dist/*.fpk
+          if-no-files-found: error
+
+  fygoos:
+    needs: build
+    uses: ValentinDoche/ci-fygoos/.github/workflows/fygoos-test.yml@main
