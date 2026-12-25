@@ -75,7 +75,7 @@
     if (v.state === "crashed") why = v.outOfMemory ? "The server used more memory than its limit." : v.exitCode == null ? "Its container is gone." : "Exit code " + v.exitCode + ". The console shows the last lines.";
     return { id: v.id, name: v.name, game: v.template, status: v.state, installed: v.installed, crash: why,
       step: p && p.step === "install" ? 1 : 0, progress: p && p.total ? Math.floor(p.done * 100 / p.total) : null,
-      players: null, max: +v.variables.MAX_PLAYERS || 0, cpu: on && v.usage.cpu || 0, mem: on ? toGB(v.usage.memory_mb) : 0, disk: toGB(v.usage.disk_mb),
+      players: null, max: +(v.variables || {}).MAX_PLAYERS || 0, cpu: on && v.usage.cpu || 0, mem: on ? toGB(v.usage.memory_mb) : 0, disk: toGB(v.usage.disk_mb),
       cpuLimit: v.cpu, memLimit: toGB(v.memory_mb), diskLimit: toGB(v.disk_mb), uptime: on && v.started ? duration(v.started) : "", version: "", update: "",
       ports: v.ports.map(function (x) { return { use: x.name, port: x.port, inner: x.port, proto: toProto(x.protos), router: true }; }) };
   }
@@ -105,7 +105,7 @@
         MOCK.games = a[1].map(toGame);
         a[1].forEach(function (t) { MOCK.vars[t.id] = t.variables.map(function (v) { return { id: v.env, label: v.name, type: "text", value: v.default }; }); });
         setServers(a[2]);
-        return { info: toInfo(a[0]), rights: a[0].canEdit ? ["view", "console", "files", "power", "admin"] : ["view"], servers: MOCK.servers, games: MOCK.games };
+        return { info: toInfo(a[0]), rights: a[0].canEdit ? ["view", "console", "files", "power", "admin", "read"] : a[0].canRead ? ["view", "read"] : ["view"], servers: MOCK.servers, games: MOCK.games };
       });
     },
     servers: function () { return call("GET", "servers").then(setServers); },
@@ -408,7 +408,7 @@
       return h("tr", { role: "row" },
         h("td.c-name", { role: "cell" }, tile(s.game), h("div", null, h("a#open-" + s.id, { href: "#/server/" + s.id + "/console", title: s.name }, s.name), h("small", null, game(s.game).name))),
         h("td.c-state", { role: "cell" }, stateChip(s)),
-        h("td.c-players" + (on ? "" : ".none"), { role: "cell" }, on ? ["max " + s.max, h("span.unit", null, " players")] : "max " + s.max),
+        h("td.c-players" + (on ? "" : ".none"), { role: "cell" }, !s.max ? "Not known" : on ? ["max " + s.max, h("span.unit", null, " players")] : "max " + s.max),
         h("td.c-ports", { role: "cell" }, h("span.unit", null, "Port "), s.ports.map(function (p) { return h("span.port", null, p.port, h("small", null, " " + p.proto)); })),
         h("td.c-load.c-cpu" + (on ? "" : ".none"), { role: "cell" }, on && h("span.unit", null, "CPU "), on && cpu),
         h("td.c-load.c-mem" + (on ? "" : ".none"), { role: "cell" }, on && h("span.unit", null, "Memory "), on && h("div", null, use(+s.mem.toFixed(2), s.memLimit, " GB", "Memory used"))),
@@ -543,7 +543,8 @@
       while (log.childElementCount > 1000) log.firstElementChild.remove();
       if (follow) log.scrollTop = log.scrollHeight;
     }
-    api.watch(s.id); more(); live.push(more); after.push(function () { log.scrollTop = log.scrollHeight; });
+    if (can("read")) api.watch(s.id);
+    more(); live.push(more); after.push(function () { log.scrollTop = log.scrollHeight; });
     var past = ui.history.length;
     var input = h("input.input.mono#cmd", { type: "text", "aria-label": "Command", placeholder: st === "running" ? "Type a command" : "Start the server to send commands", disabled: st !== "running", value: ui.cmd, oninput: function () { ui.cmd = this.value; }, autocomplete: "off", autocapitalize: "off", spellcheck: "false", enterkeyhint: "send", onkeydown: function (e) {
       if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
@@ -566,7 +567,7 @@
     }
     var full = st !== "disk_full" && s.disk >= s.diskLimit * 0.9 && notice("warn", "Storage is almost full", gb(s.disk) + " used of " + gb(s.diskLimit) + ". " + DISK[data.info.diskMode]);
     return [top, full, h("div.consolepage", null,
-      h("section.card.term", null, h("div.logwrap", null, log.childElementCount ? null : h("p.nolines", null, "No output yet."), log, jump),
+      h("section.card.term", null, h("div.logwrap", null, log.childElementCount ? null : h("p.nolines", null, can("read") ? "No output yet." : "Open this app from the FygoOS desktop to read the console."), log, jump),
         can("console") ? h("form.cmd", { onsubmit: function (e) {
           e.preventDefault(); var v = input.value.trim(); if (!v) return;
           ui.history.push(v); past = ui.history.length; input.value = ui.cmd = ""; follow = true; api.command(s.id, v).then(null, oops);
@@ -575,7 +576,7 @@
         h("div.addr", null, h("span.lbl", null, "Address to join"), h("div.join", null, h("code", null, address), iconBtn("copy-addr", "Copy the address", "copy", function () { copy(address); }))),
         h("dl", null, h("div.graph", null, h("dt", null, "CPU"), cpu, on && graph("cpu")),
           h("div.graph", null, h("dt", null, "Memory"), mem, on && graph("mem")),
-          h("div", null, h("dt", null, "Players"), h("dd.num", null, "Not known, max " + s.max)), h("div", null, h("dt", null, "Running for"), h("dd", null, s.uptime || "Not running")))))];
+          h("div", null, h("dt", null, "Players"), h("dd.num", null, "Not known" + (s.max ? ", max " + s.max : ""))), h("div", null, h("dt", null, "Running for"), h("dd", null, s.uptime || "Not running")))))];
   }
 
   function tabFiles(s) {

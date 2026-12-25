@@ -38,7 +38,7 @@ type ServerView struct {
 	OutOfMemory bool              `json:"outOfMemory,omitempty"`
 	Installed   bool              `json:"installed"`
 	Ports       []PortView        `json:"ports"`
-	Variables   map[string]string `json:"variables"`
+	Variables   map[string]string `json:"variables,omitempty"` // admins only: may hold a password
 	CPUs        float64           `json:"cpu"`
 	MemoryMB    int64             `json:"memory_mb"`
 	DiskMB      int64             `json:"disk_mb"` // watched, not a quota

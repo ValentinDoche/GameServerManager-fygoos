@@ -2,12 +2,15 @@ package gsm
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 const (
@@ -166,7 +169,7 @@ func TestABadBodyIsRefused(t *testing.T) {
 func TestTheRuntimeGivesTheBoundsOfTheForm(t *testing.T) {
 	m := startManager(t, t.TempDir(), newFake())
 	w := request{method: "GET", path: "/api/runtime"}.send(Handler(m, testPrefix, NewAccess(peer{}.UID, nil)))
-	want := `{"reachable":true,"canEdit":false,"engine":{"version":"29","arch":"arm64","cpus":4,"memory_mb":4096},"disk_free_mb":10000,"diskMode":"watched"}`
+	want := `{"reachable":true,"canEdit":false,"canRead":false,"engine":{"version":"29","arch":"arm64","cpus":4,"memory_mb":4096},"disk_free_mb":10000,"diskMode":"watched"}`
 	if got := strings.TrimSpace(w.Body.String()); got != want {
 		t.Errorf("%s\nwant %s", got, want)
 	}
@@ -184,7 +187,7 @@ func TestTheConsoleSendsItsHistoryThenTheNewLines(t *testing.T) {
 	m := startManager(t, t.TempDir(), newFake())
 	id := newServer(t, m, 3979)
 	start(t, m, id)
-	s := httptest.NewServer(Handler(m, testPrefix, NewAccess(peer{}.UID, nil)))
+	s := httptest.NewServer(Handler(m, testPrefix, NewAccess(peer{0, true}.UID, nil)))
 	defer s.Close()
 
 	watch := func(last string) (*bufio.Scanner, func()) {
@@ -244,5 +247,63 @@ func TestOnlyTheExactValueTrueMakesAnAdmin(t *testing.T) {
 	}
 	if admin() || admin("true", "true") || admin("true", "false") {
 		t.Error("none or several headers accepted")
+	}
+}
+
+func TestSecretsAreOnlyShownToThoseWhoMaySeeThem(t *testing.T) {
+	f := newFake()
+	m := startManager(t, t.TempDir(), f)
+	id := create(t, m, CreateRequest{Variables: map[string]string{"SERVER_NAME": "variable-secret"}})
+	waitState(t, m, id, Stopped)
+	start(t, m, id)
+	if err := m.Command(t.Context(), id, "rcon command-secret"); err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct {
+		peer
+		admin                     []string
+		console, input, variables bool
+	}{
+		"port":                {peer{}, yes, false, false, false},
+		"other local user":    {peer{1000, true}, yes, false, false, false},
+		"window, not admin":   {peer{listedUID, true}, []string{"false"}, true, false, false},
+		"window, no header":   {peer{listedUID, true}, nil, true, false, false},
+		"window of an admin":  {peer{listedUID, true}, yes, true, true, true},
+		"root, as FygoOS may": {peer{0, true}, yes, true, true, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := httptest.NewServer(Handler(m, testPrefix, NewAccess(c.UID, []uint32{listedUID})))
+			defer s.Close()
+			get := func(path string) (int, string) { // what comes in half a second: the console never ends
+				ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+				defer cancel()
+				req, _ := http.NewRequestWithContext(ctx, "GET", s.URL+testPrefix+path, nil)
+				req.Header[adminHeader] = c.admin
+				resp, err := http.DefaultClient.Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer resp.Body.Close()
+				b, _ := io.ReadAll(resp.Body)
+				return resp.StatusCode, string(b)
+			}
+			code, console := get("/api/servers/" + id + "/console")
+			if (code == http.StatusOK) != c.console || strings.Contains(console, "GSM: server ready") != c.console {
+				t.Errorf("console: %d", code)
+			}
+			if strings.Contains(console, "command-secret") != c.input {
+				t.Errorf("typed commands shown: %t", !c.input)
+			}
+			_, list := get("/api/servers")
+			_, one := get("/api/servers/" + id)
+			for what, body := range map[string]string{"list": list, "server": one} {
+				if !strings.Contains(body, `"state":"running"`) || strings.Contains(body, "variable-secret") != c.variables {
+					t.Errorf("%s: %s", what, body)
+				}
+			}
+			if c.console && strings.Contains(console, "variable-secret") != c.variables {
+				t.Errorf("state in the console: %s", console)
+			}
+		})
 	}
 }

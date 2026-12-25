@@ -77,6 +77,17 @@ func ParseUIDs(list string) ([]uint32, error) {
 	return uids, nil
 }
 
+// canRead reports whether r comes from the FygoOS window, whoever the user is. The
+// console and the settings of a server may hold passwords: the port, and the other
+// processes of the NAS, only get names, ports and states.
+func (a *Access) canRead(r *http.Request) bool {
+	uid, ok := a.peerUID(r)
+	if !ok {
+		return a.dev && isLocal(r)
+	}
+	return slices.Contains(a.uids, uid)
+}
+
 // canEdit reports whether r comes from the FygoOS window of an admin. The
 // reason of a refusal goes to the log.
 func (a *Access) canEdit(r *http.Request) bool {

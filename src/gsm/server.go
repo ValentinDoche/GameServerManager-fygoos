@@ -42,9 +42,15 @@ func Handler(m *Manager, prefix string, access *Access) http.Handler {
 	})
 	mux.HandleFunc("GET /api/runtime", a.runtime)
 	mux.HandleFunc("GET /api/templates", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, m.opt.Templates) })
-	mux.HandleFunc("GET /api/servers", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, m.Servers()) })
+	mux.HandleFunc("GET /api/servers", func(w http.ResponseWriter, r *http.Request) {
+		list := m.Servers()
+		for i := range list {
+			list[i] = a.shown(r, list[i])
+		}
+		writeJSON(w, http.StatusOK, list)
+	})
 	mux.HandleFunc("GET /api/servers/{id}", func(w http.ResponseWriter, r *http.Request) {
-		answer(w, r, http.StatusOK)(m.Server(r.PathValue("id")))
+		a.answer(w, r, http.StatusOK)(m.Server(r.PathValue("id")))
 	})
 	mux.HandleFunc("GET /api/servers/{id}/console", a.console)
 
@@ -58,7 +64,7 @@ func Handler(m *Manager, prefix string, access *Access) http.Handler {
 			writeError(w, r, err)
 			return
 		}
-		answer(w, r, http.StatusCreated)(m.Server(id))
+		a.answer(w, r, http.StatusCreated)(m.Server(id))
 	}))
 	mux.HandleFunc("DELETE /api/servers/{id}", a.change(func(w http.ResponseWriter, r *http.Request) {
 		if err := m.Delete(r.Context(), r.PathValue("id")); err != nil {
@@ -73,7 +79,7 @@ func Handler(m *Manager, prefix string, access *Access) http.Handler {
 				writeError(w, r, err)
 				return
 			}
-			answer(w, r, http.StatusAccepted)(m.Server(r.PathValue("id")))
+			a.answer(w, r, http.StatusAccepted)(m.Server(r.PathValue("id")))
 		})
 	}
 	mux.HandleFunc("POST /api/servers/{id}/start", action(func(r *http.Request, id string) error { return m.Start(r.Context(), id) }))
@@ -140,13 +146,21 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) {
 	writeJSON(w, messages[code].status, map[string]Problem{"error": problem(code)})
 }
 
-func answer(w http.ResponseWriter, r *http.Request, status int) func(ServerView, error) {
+// shown takes the settings of the game out of what others than admins get.
+func (a api) shown(r *http.Request, v ServerView) ServerView {
+	if !a.access.canEdit(r) {
+		v.Variables = nil
+	}
+	return v
+}
+
+func (a api) answer(w http.ResponseWriter, r *http.Request, status int) func(ServerView, error) {
 	return func(v ServerView, err error) {
 		if err != nil {
 			writeError(w, r, err)
 			return
 		}
-		writeJSON(w, status, v)
+		writeJSON(w, status, a.shown(r, v))
 	}
 }
 
@@ -185,11 +199,12 @@ func (a api) runtime(w http.ResponseWriter, r *http.Request) {
 	out := struct {
 		Reachable bool        `json:"reachable"`
 		CanEdit   bool        `json:"canEdit"`
+		CanRead   bool        `json:"canRead"` // the consoles
 		Engine    *EngineInfo `json:"engine,omitempty"`
 		DiskFree  *int64      `json:"disk_free_mb,omitempty"` // where the servers are
 		DiskMode  string      `json:"diskMode"`               // watched: measured now and then; strict would be a quota
 		Error     *Problem    `json:"error,omitempty"`
-	}{DiskMode: "watched", CanEdit: a.access.canEdit(r)}
+	}{DiskMode: "watched", CanEdit: a.access.canEdit(r), CanRead: a.access.canRead(r)}
 	if free, ok := a.m.opt.DiskFree(a.m.store.dir); ok {
 		out.DiskFree = &free
 	}
@@ -207,6 +222,11 @@ func (a api) runtime(w http.ResponseWriter, r *http.Request) {
 // browser that comes back gives the last line it has; "reset" tells it to empty
 // its screen when that line belongs to another run of the app.
 func (a api) console(w http.ResponseWriter, r *http.Request) {
+	if !a.access.canRead(r) {
+		writeError(w, r, fail(CodeForbidden, nil))
+		return
+	}
+	admin := a.access.canEdit(r)
 	id := r.PathValue("id")
 	c, err := a.m.console(id)
 	if err != nil {
@@ -240,7 +260,12 @@ func (a api) console(w http.ResponseWriter, r *http.Request) {
 		_, err = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, b)
 		return err == nil
 	}
-	line := func(l Line) bool { return send("line", a.run+"-"+strconv.FormatUint(l.N, 10), l) }
+	line := func(l Line) bool {
+		if l.Stream == "input" && !admin {
+			return true // what an admin typed may be a password
+		}
+		return send("line", a.run+"-"+strconv.FormatUint(l.N, 10), l)
+	}
 	if after == 0 {
 		send("reset", "", struct{}{})
 	}
@@ -257,6 +282,7 @@ func (a api) console(w http.ResponseWriter, r *http.Request) {
 			rc.Flush() //nolint:errcheck
 			return false
 		}
+		v = a.shown(r, v)
 		if b, _ := json.Marshal(v); string(b) != shown {
 			shown = string(b)
 			if !send("state", "", v) {

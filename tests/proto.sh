@@ -52,6 +52,7 @@ stop_app() { kill "$1" "$APP"; wait "$APP" 2>/dev/null; APP=''; }
 
 # The FygoOS window: root on the socket, admin header.
 win() { curl -m 5 -s --unix-socket "$T/run/app.sock" -H 'X-Trim-Isadmin: true' -H 'X-Requested-With: gameservermanager' -X "$1" ${3:+-d "$3"} "http://x$PRE$2"; }
+watch() { curl -m "$1" -sN --unix-socket "$T/run/app.sock" -H "X-Trim-Isadmin: ${3:-true}" "http://x$PRE/api/servers/$2/console"; }
 port() { curl -m 5 -s "http://127.0.0.1:$PORT$1"; }
 state() { port "/api/servers/$1" | sed 's/.*"state":"\([a-z_]*\)".*/\1/'; }
 wait_state() { # id state seconds
@@ -85,7 +86,7 @@ A=$NEW
 wait_state "$A" stopped 400 || exit 1
 
 step "start, console, command"
-curl -m 900 -sN "http://127.0.0.1:$PORT$PRE/api/servers/$A/console" >"$T/sse" & SSE=$!
+curl -m 900 -sN --unix-socket "$T/run/app.sock" -H "X-Trim-Isadmin: true" "http://x$PRE/api/servers/$A/console" >"$T/sse" & SSE=$!
 win POST "/api/servers/$A/start" >/dev/null
 wait_state "$A" running 40 || exit 1
 win POST "/api/servers/$A/command" '{"command":"server_info"}'
@@ -116,11 +117,19 @@ has "container still running" "$(docker inspect -f '{{.State.Running}}' "$C")" t
 start_app
 wait_state "$A" running 10
 has "same container" "$(container "$A")" "$C"
-H=$(curl -m 2 -sN "http://127.0.0.1:$PORT/api/servers/$A/console")
+H=$(watch 2 "$A")
 has "history is back" "$H" 'Current/maximum clients:'
 win POST "/api/servers/$A/command" '{"command":"getdate"}'; sleep 1
-H=$(curl -m 2 -sN "http://127.0.0.1:$PORT/api/servers/$A/console" | grep '^data' | tail -4); echo "$H" | sed 's/^/     /'
+H=$(watch 2 "$A" | grep '^data' | tail -4); echo "$H" | sed 's/^/     /'
 has "a command still works" "$H" '"Date: '
+
+step "what others than admins see"
+a=$(port "/api/servers/$A/console"); echo "     $a"; has "no console through the port" "$a" '"forbidden"'
+a=$(port /api/servers); echo "     $a"; has "states through the port" "$a" '"state":"running"'
+case $a in *variables*) bad "variables through the port" ;; *) ok "no variables through the port" ;; esac
+a=$(watch 2 "$A" false); has "console in the window of another user" "$a" '"Date: '
+case $a in *'"input"'* | *variables*) bad "typed commands or variables shown" ;; *) ok "neither typed commands nor variables there" ;; esac
+has "typed commands for an admin" "$(watch 2 "$A")" '"input"'
 
 step "refusals"
 R() { local w=$1; shift; local a; a=$(curl -m 5 -s -w ' %{http_code}' "$@"); echo "     $a"; has "$w" "$a" "$W"; }
