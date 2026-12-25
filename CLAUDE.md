@@ -114,6 +114,8 @@ Every image in `docs/screenshots/` is taken on FygoOS and renewed by each releas
 
 - 2026-12-25: when a server is created, the user sets its CPU, memory and storage. Why: asked by the owner. CPU and memory are container limits; how the storage limit is enforced (real quota or watch) is in "Open decisions".
 
+- 2026-12-25: the catalogue shows the official logo of each game, and a game card holds only the logo, the name and the architecture tags (`x86-64`, `ARM64`): no description, no memory tag. Why: asked by the owner. The logos are local files of the package (the UI downloads nothing), each with its source and terms of use in a `SOURCES.md` next to them.
+
 ## Open decisions
 
 Not validated by the owner. Each line: the option taken for now, why, and what a change of mind would cost. Details and sources in `docs/ARCHITECTURE.md`.
@@ -132,4 +134,5 @@ Decided by the Lead while the owner was away (2026-12-25), after three independe
 - **Port**: no TCP port in V1 (window only), so no `wizard/config`. Why: the port carries no identity. Cost of a change: small, the gateway already does it.
 - **Libraries**: none for the console and the file editor in the prototype (`<pre>` and `<textarea>`). xterm.js or CodeMirror would be the first non-standard resources of the UI: to decide after the owner has tried the prototype.
 - **License of the repo**: not chosen.
+- **Game logos**: they are trademarks of their publishers, shipped in a public repo and package. Taken only from official sources, terms recorded; a logo whose terms forbid this use keeps a neutral drawing until the owner decides. Cost of a change: swapping image files.
 - **Prototype**: branch `proto/first-game`, one game (Mindustry: no EULA, no account, ARM64 and x86-64). Throwaway if the architecture changes. It runs as one process, without the broker split.
