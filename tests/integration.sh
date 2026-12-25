@@ -70,6 +70,7 @@ check "status before the start" 3 "$(cmd main status)"
 export TRIM_DATA_SHARE_PATHS="$W/missing/GameServers"
 check "start without the shared folder: refused" 1 "$(cmd main start)"
 check "start without the shared folder: message" 1 "$(grep -c 'shared folder was not found' "$W/err")"
+check "start without the shared folder: said in the log" "1 1" "$(logged "shared folder: not found, FygoOS says \"$W/missing/GameServers\"") $(logged 'error: .*shared folder was not found')"
 check "start without the shared folder: no program" 0 "$(count broker)"
 check "start without the shared folder: no other folder" no "$(yes [ -e "$VAR/servers" ])"
 export TRIM_DATA_SHARE_PATHS="$SHARE"
@@ -81,9 +82,18 @@ chmod 777 "$SHARE"
 check "start with a shared folder open to all: refused" 1 "$(cmd main start)"
 check "start with a shared folder open to all: message" 1 "$(grep -c "^The folder $SHARE can be changed by others than root (owner .*mode 777.*ls -ldn $SHARE$" "$W/err")"
 check "start with a shared folder open to all: no program" 0 "$(count broker)"
+check "start with a shared folder open to all: said in the log" "1 1" "$(logged "start: $SHARE: owner $(id -u), group [0-9]*, mode 777, ") $(logged "error: The folder $SHARE can be changed by others")"
 chmod 755 "$SHARE"
 
 r="$(cmd main start)"; check start 0 "$r"; [ "$r" = 0 ] || dump
+dir="$SHARE/x"
+while [ "$dir" != / ]; do
+  dir="$(dirname "$dir")"
+  check "log: rights of $dir" "[1-9]" "$(logged "start: $dir: $(stat -c 'owner %u, group %g, mode %a' "$dir"), ")"
+done
+check "log: says if Docker answers" yes "$(yes [ "$(logged 'start: Docker \(answers\|does not answer\)')" -ge 1 ])"
+check "log: end of the start" 1 "$(logged 'start: both programs are running')"
+check "log: for its owner only, no token" "600 0" "$(stat -c %a "$VAR/scripts.log") $(logged secret)"
 check status 0 "$(cmd main status)"
 check "window answers" 200 "$(code)"
 check "broker: servers folder" "$SHARE/servers" "$(arg broker servers)"
@@ -141,6 +151,7 @@ for m in broker-exits broker-no-socket serve-exits serve-no-socket; do
   mode "$m"
   check "$m: start refused" 1 "$(cmd main start)"
   check "$m: message" 1 "$(grep -c 'did not start. See' "$W/err")"
+  check "$m: said in the log" 1 "$(tail -n 1 "$VAR/scripts.log" | grep -c 'error: .* did not start. See')"
   check "$m: nothing left" "0 0 no no" "$(count broker) $(count serve) $(yes [ -e "$APP/app.sock" ]) $(yes [ -e "$VAR/broker.sock" ])"
 done
 mode serve-ignores-term

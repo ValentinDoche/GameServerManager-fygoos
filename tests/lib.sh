@@ -15,6 +15,7 @@ code() { curl -s -m 5 -o /dev/null -w '%{http_code}' --unix-socket "$APP/app.soc
 calls() { grep -c "^$1 " "$APP/fake/calls"; } # runs of one command of the fake
 arg() { sed -n "s/^$1 .* args=.*-$2 \([^ ]*\).*/\1/p" "$APP/fake/calls" | tail -n 1; }
 mode() { echo "$1" > "$APP/fake/mode"; }
+logged() { grep -c -- "$1" "$VAR/scripts.log"; }
 stderr_has() { grep -c "$1" "$OUT/stderr"; }
 
 # PIDs of one of our programs, found without the scripts.

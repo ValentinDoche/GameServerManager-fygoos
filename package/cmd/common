@@ -19,8 +19,9 @@ VAR_DIR="$(readlink -f -- "${TRIM_PKGVAR}")"
 APP_SOCK="${APP_DIR}/app.sock"
 BROKER_SOCK="${VAR_DIR}/broker.sock"
 
-# Show a message to the user and abort.
+# Show a message to the user, keep it in scripts.log, and abort.
 fail() {
+  [ ! -d "$VAR_DIR" ] || log "error: $1"
   echo "$1" >&2
   echo "$1" > "$TRIM_TEMP_LOGFILE"
   exit 1
@@ -39,7 +40,7 @@ server_bin() {
   esac
 }
 
-log() { echo "$(date '+%Y/%m/%d %H:%M:%S') $*" >> "${VAR_DIR}/scripts.log"; }
+log() { (umask 077; echo "$(date '+%Y/%m/%d %H:%M:%S') $*" >> "${VAR_DIR}/scripts.log"); }
 
 # Copy a log to .1 at 1 MB, then empty it. Never rename it: a program that is
 # still writing would follow the renamed file.

@@ -82,6 +82,7 @@ check stop 0 "$(cmd main stop)"
 refused() { # name, message
   check "$1: start refused" 1 "$(cmd main start)"
   check "$1: message" 1 "$(grep -c "$2" /tmp/err)"
+  check "$1: said in the log" 1 "$(tail -n 1 "$VAR/scripts.log" | grep -c "error: .*${2#^}")"
   check "$1: no program" "0 0" "$(count broker) $(count serve)"
 }
 # The web server, then the first, one and the last of the 20 game servers.
@@ -118,8 +119,14 @@ chmod 1777 "$(dirname "$SHARE")"
 r="$(cmd main start)"; check "folder above open to all but sticky, as /tmp: start" 0 "$r"; [ "$r" = 0 ] || dump
 chmod 755 "$(dirname "$SHARE")"
 
+# FygoOS may close a volume to numbers without an account: say which folder.
+check "stop before the closed volume" 0 "$(cmd main stop)"
+chmod 700 /vol1
+refused "volume closed to the web server" "^User number $WEB, .*may not enter /vol1:"
+check "volume closed to the web server: rights in the log" 1 "$(tail -n 20 "$VAR/scripts.log" | grep -c "start: /vol1: owner 0, group 0, mode 700, user $WEB enters: no")"
+chmod 755 /vol1
+
 # The socket is there a moment before the web server may use it.
-check "stop before the slow broker" 0 "$(cmd main stop)"
 mode broker-slow-rights
 r="$(cmd main start)"; check "broker that opens its socket slowly: start" 0 "$r"; [ "$r" = 0 ] || dump
 mode ""

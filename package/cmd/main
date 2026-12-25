@@ -56,8 +56,42 @@ secure_folders() { # servers folder
   check_path "$VAR_DIR"
 }
 
+# Print a path and each folder above it, one per line.
+parents() { # real path
+  local path="$1"
+  while [ -n "$path" ]; do
+    echo "$path"
+    [ "$path" != / ] || return 0
+    path="$(dirname -- "$path")"
+  done
+}
+
+# Print the first part of a path that the user of the web server may not enter
+# (or run), nothing if it reaches the end.
+blocked() { # real path
+  local path
+  parents "$1" | sort | while IFS= read -r path; do
+    "${AS_WEB[@]}" test -x "$path" 2>/dev/null || { echo "$path"; break; }
+  done
+}
+
 docker_answers() {
   [ "$(curl -s -m 5 --unix-socket "$DOCKER_SOCK" http://docker/_ping 2>/dev/null)" = OK ]
+}
+
+# For scripts.log: what FygoOS gives us, before this start changes any right.
+report() { # shared folder, or nothing
+  local path enters
+  log "start: as user $(id -u), shared folder: ${1:-not found, FygoOS says \"${TRIM_DATA_SHARE_PATHS:-}\"}"
+  { parents "$1"; parents "$VAR_DIR"; parents "$APP_DIR"; } | sort -u | while IFS= read -r path; do
+    enters=yes; "${AS_WEB[@]}" test -x "$path" 2>/dev/null || enters=no
+    log "start: $(stat -c '%n: owner %u, group %g, mode %a' -- "$path"), user ${WEB_ID} enters: ${enters}"
+  done
+  if docker_answers; then
+    log "start: Docker answers"
+  else
+    log "start: Docker does not answer on ${DOCKER_SOCK} ($([ -S "$DOCKER_SOCK" ] && echo "the socket is there" || echo "no socket there")), the app says so"
+  fi
 }
 
 # Wait for the socket of a program that was just started.
@@ -74,20 +108,27 @@ wait_socket() { # verb, socket, seconds
 }
 
 give_up() {
-  log "start: $1"
   end_all
   fail "$1 See $2."
 }
 
 start() {
-  local bin share servers env
+  local bin share servers env path
   bin="$(server_bin)"
   [ -x "$bin" ] || fail "Unsupported architecture: $(uname -m)."
   mkdir -p -- "$VAR_DIR" || fail "Cannot use ${VAR_DIR}."
   lock || fail "Game Server Manager is already starting or stopping. Try again in a minute."
   running current && [ -S "$APP_SOCK" ] && [ -S "$BROKER_SOCK" ] && return 0
 
-  share="$(share_dir)" || fail "The ${SHARE} shared folder was not found. Reinstall Game Server Manager to create it again."
+  AS_WEB=()
+  if is_root; then
+    AS_WEB=(setpriv "--reuid=${WEB_ID}" "--regid=${WEB_ID}" --clear-groups
+      --inh-caps=-all --ambient-caps=-all --bounding-set=-all --no-new-privs --)
+  fi
+  rotate "${VAR_DIR}/scripts.log"
+  share="$(share_dir)"
+  report "$share"
+  [ -n "$share" ] || fail "The ${SHARE} shared folder was not found. Reinstall Game Server Manager to create it again."
   servers="${share}/servers"
 
   # What is left of a start that did not end well, or of the last version. Also
@@ -95,18 +136,13 @@ start() {
   end_all || fail "The last Game Server Manager is still running. Restart the NAS."
 
   check_users
-  AS_WEB=()
-  if is_root; then
-    AS_WEB=(setpriv "--reuid=${WEB_ID}" "--regid=${WEB_ID}" --clear-groups
-      --inh-caps=-all --ambient-caps=-all --bounding-set=-all --no-new-privs --)
-  fi
   secure_folders "$servers"
   rotate "${VAR_DIR}/broker.log"
   rotate "${VAR_DIR}/server.log"
-  rotate "${VAR_DIR}/scripts.log"
-  "${AS_WEB[@]}" test -x "$bin" || fail "The user of the web server cannot reach ${APP_DIR}."
-  "${AS_WEB[@]}" test -x "${VAR_DIR}/web" || fail "The user of the web server cannot reach ${VAR_DIR}."
-  docker_answers || log "start: Docker does not answer on ${DOCKER_SOCK}, the app says so"
+  for path in "$bin" "${VAR_DIR}/web"; do
+    path="$(blocked "$path")"
+    [ -z "$path" ] || fail "User number ${WEB_ID}, which runs the web server, may not enter ${path}: Game Server Manager does not start."
+  done
 
   # Neither the variables of FygoOS (its API token) nor those of the forms.
   env=(env -i "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" "TZ=${TRIM_SYS_TIMEZONE:-${TZ:-}}")
@@ -126,6 +162,7 @@ start() {
 
   # The broker may have ended meanwhile.
   running current || give_up "The part that runs the game servers stopped." "${VAR_DIR}/broker.log"
+  log "start: both programs are running"
 }
 
 stop() {
