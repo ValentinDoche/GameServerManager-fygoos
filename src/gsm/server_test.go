@@ -225,3 +225,24 @@ func TestTheConsoleSendsItsHistoryThenTheNewLines(t *testing.T) {
 		t.Errorf("lines sent twice: %s", seen)
 	}
 }
+
+func TestOnlyTheExactValueTrueMakesAnAdmin(t *testing.T) {
+	a := NewAccess(peer{0, true}.UID, nil)
+	admin := func(values ...string) bool {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.Header[adminHeader] = values
+		return a.canEdit(r)
+	}
+	if !admin("true") {
+		t.Error("true refused")
+	}
+	for _, v := range []string{"", " ", "0", "1", "-1", "2", "n", "y", "no", "yes", "off", "on", "null", "nil", "none", "undefined", "NaN", "false", "False",
+		"TRUE", "True", " true", "true ", "true\t", `"true"`, `"false"`, "[]", "{}", "[true]", "true,true", "false,true", "true;false", "truefalse", "tru\u0435"} {
+		if admin(v) {
+			t.Errorf("%q accepted", v)
+		}
+	}
+	if admin() || admin("true", "true") || admin("true", "false") {
+		t.Error("none or several headers accepted")
+	}
+}

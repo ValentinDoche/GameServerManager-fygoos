@@ -104,17 +104,12 @@ func describe(values []string) string {
 	return fmt.Sprintf("%d %s header(s) %.60q", len(values), adminHeader, strings.Join(values, "|"))
 }
 
-// isAdmin wants exactly one value that does not say no. Several values, or a
-// list in one, mean that someone added theirs to the one of FygoOS.
+// isAdmin wants exactly one header with exactly the value "true", the one the
+// FygoOS documentation gives. Anything else is a no: a list of the values that
+// say no is never complete. TO CHECK on a NAS: the value that FygoOS really sends.
+// If it is another one, admins are view only and the log shows the value.
 func isAdmin(values []string) bool {
-	if len(values) != 1 || strings.Contains(values[0], ",") {
-		return false
-	}
-	switch strings.ToLower(strings.TrimSpace(values[0])) {
-	case "", "0", "false", "no":
-		return false
-	}
-	return true
+	return len(values) == 1 && values[0] == "true"
 }
 
 // logOnce logs each distinct message once, up to maxRefusalLogs of them.
