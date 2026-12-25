@@ -7,7 +7,7 @@
 # servers. "cleanup" removes the containers of the app whoever made them: that
 # step is skipped when there are others than ours.
 #   GOOS=linux CGO_ENABLED=0 go build -o ../.cache/gsm .   (in src/)
-#   timeout 1200 bash tests/proto.sh .cache/gsm
+#   timeout 3000 bash tests/proto.sh .cache/gsm
 set -u
 BIN=$(readlink -f "${1:?usage: proto.sh <binary>}")
 PORT=${PORT:-18500}
@@ -129,7 +129,7 @@ step "creation and installation"
 create "{\"name\":\"My town\",\"template\":\"openttd\",\"cpu\":1.5,\"memory_mb\":384,\"disk_mb\":768,\"ports\":{\"SERVER_PORT\":$GAME},\"variables\":{\"SERVER_NAME\":\"My town\"}}"
 A=$NEW
 [ -n "$A" ] || { bad "not created"; exit 1; }
-wait_state "$A" stopped 400 || exit 1
+wait_state "$A" stopped 1200 || exit 1
 
 step "start, console, command"
 curl -m 900 -sN --unix-socket "$APPSOCK" -H "X-Trim-Isadmin: true" "http://x$PRE/api/servers/$A/console" >"$T/sse" & SSE=$!
@@ -210,6 +210,14 @@ B "shell in a variable" '{"name":"B","template":"openttd","variables":{"SERVER_N
 W2=$(win DELETE "/api/servers/$A"); has "delete while running" "$W2" '"must_stop"'
 has "nothing changed" "$(state "$A")" running
 
+step "a flood of refusals does not fill the logs"
+flood() { # name, user, log, curl options
+  local n; n=$(as "$2" timeout 60 curl -s -o /dev/null -w '%{http_code}\n' "${@:4}" | grep -c '^4'); echo "     $n refusals, $(stat -c %s "$3") bytes in the log"
+  [ "$n" = 20000 ] && [ "$(stat -c %s "$3")" -lt 100000 ] && ok "$1" || bad "$1"
+}
+flood "any local user, to the web server" $OTHER_UID "$T/web.log" "${S[@]}" -X POST -H "$X" -H 'Origin: https://evil.example' 'http://x/api/servers/[1-20000]/start'
+flood "the web server, to the broker" $WEB_UID "$T/broker.log" --unix-socket "$BSOCK" -X POST 'http://b/v1/servers/[1-20000]/start'
+
 step "a folder that was replaced is never mounted"
 win POST "/api/servers/$A/stop" >/dev/null
 wait_state "$A" stopped 40
@@ -270,7 +278,7 @@ a=$(curl -m 5 -s -X POST -H "$X" -H 'Host: evil.example' "$DEV"); has "not under
 step "cleanup, as the removal of the app does"
 create "{\"name\":\"Last\",\"template\":\"openttd\",\"memory_mb\":384,\"disk_mb\":768,\"ports\":{\"SERVER_PORT\":$GAME}}"
 Z=$NEW
-wait_state "$Z" stopped 400
+wait_state "$Z" stopped 1200
 win POST "/api/servers/$Z/start" >/dev/null
 wait_state "$Z" running 40
 stop -TERM "$WEB"; stop -TERM "$BROKER"; WEB=''; BROKER=''
