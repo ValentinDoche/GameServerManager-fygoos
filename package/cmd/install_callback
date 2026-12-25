@@ -1,0 +1,5 @@
+#!/bin/bash
+# No setting to write: the app has no port, and its settings are its own.
+. "$(dirname "$0")/common"
+write_entry
+exit 0

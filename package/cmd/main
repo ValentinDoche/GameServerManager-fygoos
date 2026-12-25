@@ -1,0 +1,144 @@
+#!/bin/bash
+. "$(dirname "$0")/common"
+umask 077
+
+check_users() {
+  local id
+  for id in "$WEB_ID" "$GAME_ID"; do
+    if getent passwd "$id" >/dev/null || getent group "$id" >/dev/null; then
+      fail "User or group number $id, reserved for Game Server Manager, is already used on this NAS."
+    fi
+  done
+}
+
+# True if the web server, a game or everybody can replace what is in this folder.
+exposed() {
+  local owner group mode
+  read -r owner group mode < <(stat -c '%u %g %a' -- "$1") || return 0
+  case "$owner" in "$WEB_ID"|"$GAME_ID") return 0 ;; esac
+  mode=$((8#$mode))
+  [ $((mode & 8#1000)) = 0 ] || return 1 # sticky: each one its own files
+  [ $((mode & 8#002)) = 0 ] || return 0
+  case "$group" in "$WEB_ID"|"$GAME_ID") [ $((mode & 8#020)) != 0 ]; return ;; esac
+  return 1
+}
+
+# The broker refuses such a folder anywhere on the path: tell the user which.
+check_path() { # real path
+  local dir="$1"
+  while :; do
+    ! exposed "$dir" || fail "The permissions of the folder $dir are too open: Game Server Manager does not start. Only its owner should be able to write in it."
+    [ "$dir" != / ] || return 0
+    dir="$(dirname -- "$dir")"
+  done
+}
+
+# The web server must not be able to replace anything that root runs or reads.
+# Only its own folder and app.sock are its own.
+secure_folders() { # servers folder
+  local dir
+  for dir in "$1" "${VAR_DIR}/broker" "${VAR_DIR}/web"; do
+    [ ! -L "$dir" ] && mkdir -p -- "$dir" || fail "Cannot use $dir: it must be a folder, not a link."
+  done
+  if is_root; then
+    # The folder of each server, inside, is the broker's business.
+    chown root:root "$1" "$VAR_DIR" "${VAR_DIR}/broker" || fail "Cannot use $1 or ${VAR_DIR}."
+    [ "$(stat -c %u:%g -- "${VAR_DIR}/web")" = "$WEB_ID:$WEB_ID" ] \
+      || chown -hR "$WEB_ID:$WEB_ID" "${VAR_DIR}/web" || fail "Cannot use ${VAR_DIR}/web."
+    # The web server creates app.sock there; the sticky bit keeps it away from
+    # the rest.
+    chown "root:$WEB_ID" "$APP_DIR" && chmod 1775 "$APP_DIR" \
+      && chown -hR root:root "${APP_DIR}/bin" "${APP_DIR}/ui" && chmod -R go-w "${APP_DIR}/bin" "${APP_DIR}/ui" \
+      || fail "Cannot use ${APP_DIR}."
+  fi
+  # 711: the web server passes through, to the socket of the broker.
+  chmod 755 "$1" && chmod 711 "$VAR_DIR" && chmod 700 "${VAR_DIR}/broker" "${VAR_DIR}/web" || fail "Cannot use $1 or ${VAR_DIR}."
+  check_path "$1"
+  check_path "$VAR_DIR"
+}
+
+docker_answers() {
+  [ "$(curl -s -m 5 --unix-socket "$DOCKER_SOCK" http://docker/_ping 2>/dev/null)" = OK ]
+}
+
+# Wait for the socket of a program that was just started.
+wait_socket() { # verb, socket, seconds
+  local n
+  for ((n = 0; n < $3 * 5; n++)); do
+    # A socket is there a moment before the web server is allowed to use it.
+    [ -n "$(programs "$1" current)" ] && [ -S "$2" ] && "${AS_WEB[@]}" test -w "$2" && return 0
+    # Not even running after 2 s: it ended.
+    [ "$n" -lt 10 ] || [ -n "$(programs "$1" current)" ] || return 1
+    sleep 0.2
+  done
+  return 1
+}
+
+give_up() {
+  log "start: $1"
+  end_all
+  fail "$1 See $2."
+}
+
+start() {
+  local bin share servers env
+  bin="$(server_bin)"
+  [ -x "$bin" ] || fail "Unsupported architecture: $(uname -m)."
+  mkdir -p -- "$VAR_DIR" || fail "Cannot use ${VAR_DIR}."
+  lock || fail "Game Server Manager is already starting or stopping. Try again in a minute."
+  running current && [ -S "$APP_SOCK" ] && [ -S "$BROKER_SOCK" ] && return 0
+
+  share="$(share_dir)" || fail "The ${SHARE} shared folder was not found. Reinstall Game Server Manager to create it again."
+  servers="${share}/servers"
+
+  # What is left of a start that did not end well, or of the last version. Also
+  # removes the sockets of a server that was killed: they would look started.
+  end_all || fail "The last Game Server Manager is still running. Restart the NAS."
+
+  check_users
+  AS_WEB=()
+  if is_root; then
+    AS_WEB=(setpriv "--reuid=${WEB_ID}" "--regid=${WEB_ID}" --clear-groups
+      --inh-caps=-all --ambient-caps=-all --bounding-set=-all --no-new-privs --)
+  fi
+  secure_folders "$servers"
+  rotate "${VAR_DIR}/broker.log"
+  rotate "${VAR_DIR}/server.log"
+  rotate "${VAR_DIR}/scripts.log"
+  "${AS_WEB[@]}" test -x "$bin" || fail "The user of the web server cannot reach ${APP_DIR}."
+  "${AS_WEB[@]}" test -x "${VAR_DIR}/web" || fail "The user of the web server cannot reach ${VAR_DIR}."
+  docker_answers || log "start: Docker does not answer on ${DOCKER_SOCK}, the app says so"
+
+  # Neither the variables of FygoOS (its API token) nor those of the forms.
+  env=(env -i "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" "TZ=${TRIM_SYS_TIMEZONE:-${TZ:-}}")
+  [ "${env[3]}" != "TZ=" ] || unset 'env[3]'
+  cd / || exit 1
+
+  nohup "${env[@]}" "$bin" broker -socket "$BROKER_SOCK" -docker "$DOCKER_SOCK" \
+    -servers "$servers" -state "${VAR_DIR}/broker" \
+    -web-uid "$WEB_ID" -web-gid "$WEB_ID" -game-uid "$GAME_ID" -game-gid "$GAME_ID" \
+    >> "${VAR_DIR}/broker.log" 2>&1 < /dev/null 9>&- &
+  wait_socket broker "$BROKER_SOCK" 20 || give_up "The part that runs the game servers did not start." "${VAR_DIR}/broker.log"
+
+  nohup "${env[@]}" "${AS_WEB[@]}" "$bin" serve -socket "$APP_SOCK" -broker "$BROKER_SOCK" \
+    -state "${VAR_DIR}/web" -prefix "$PREFIX" \
+    >> "${VAR_DIR}/server.log" 2>&1 < /dev/null 9>&- &
+  wait_socket serve "$APP_SOCK" 10 || give_up "The web server did not start." "${VAR_DIR}/server.log"
+
+  # The broker may have ended meanwhile.
+  running current || give_up "The part that runs the game servers stopped." "${VAR_DIR}/broker.log"
+}
+
+stop() {
+  [ -d "$VAR_DIR" ] || return 0
+  lock || fail "Game Server Manager is already starting or stopping. Try again in a minute."
+  end_all || fail "Game Server Manager could not be stopped."
+}
+
+case "$1" in
+  start) start ;;
+  stop) stop ;;
+  status) running && exit 0; exit 3 ;;
+  *) fail "Unknown command: $1" ;;
+esac
+exit 0

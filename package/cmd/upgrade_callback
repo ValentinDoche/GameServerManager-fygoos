@@ -1,0 +1,5 @@
+#!/bin/bash
+# The new package has reset the desktop entry.
+. "$(dirname "$0")/common"
+write_entry
+exit 0

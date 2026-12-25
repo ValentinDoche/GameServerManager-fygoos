@@ -1,0 +1,15 @@
+{
+  ".url": {
+    "gameservermanager.main": {
+      "title": "Game Server Manager",
+      "icon": "images/icon_{0}.png",
+      "type": "iframe",
+      "protocol": "",
+      "gatewayPrefix": "/app/gameservermanager",
+      "gatewaySocket": "app.sock",
+      "url": "/app/gameservermanager/",
+      "allUsers": false,
+      "control": { "accessPerm": "readonly" }
+    }
+  }
+}
