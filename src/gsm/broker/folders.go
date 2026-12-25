@@ -1,0 +1,98 @@
+package broker
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+
+	"gameservermanager-fygoos/gsm/wire"
+)
+
+// Folders keeps the folder of each server. They are only named by ids, and
+// reached from the parent folder opened once at the start: nothing that changes
+// on the disk later can lead out of it.
+type Folders struct {
+	path     string // absolute, without symlinks
+	root     *os.Root
+	uid, gid int // of the games
+}
+
+func openFolders(dir string, uid, gid int) (*Folders, error) {
+	dir, err := makeReal(dir)
+	if err != nil {
+		return nil, err
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	return &Folders{dir, root, uid, gid}, nil
+}
+
+// makeReal makes a folder if needed, for its owner only, in a folder that must
+// exist, and returns it without symlinks.
+func makeReal(dir string) (string, error) {
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return "", err
+	}
+	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		return "", err
+	}
+	return filepath.EvalSymlinks(dir)
+}
+
+func (f *Folders) check(id string) error {
+	if !wire.ValidID(id) {
+		return fmt.Errorf("bad id %q", id)
+	}
+	fi, err := f.root.Lstat(id)
+	if err != nil {
+		return err
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("%s is not a real folder (%s)", id, fi.Mode().Type())
+	}
+	return nil
+}
+
+// Path is the folder to mount.
+func (f *Folders) Path(id string) (string, error) {
+	if err := f.check(id); err != nil {
+		return "", err
+	}
+	return filepath.Join(f.path, id), nil
+}
+
+func (f *Folders) open(id string) (*os.Root, error) {
+	if err := f.check(id); err != nil {
+		return nil, err
+	}
+	return f.root.OpenRoot(id)
+}
+
+// Make makes the folder of a new server and gives it to the games.
+func (f *Folders) Make(id string) error {
+	if !wire.ValidID(id) {
+		return fmt.Errorf("bad id %q", id)
+	}
+	if err := f.root.Mkdir(id, 0o700); err != nil {
+		return err
+	}
+	if os.Geteuid() != 0 {
+		return nil // tests
+	}
+	return f.root.Lchown(id, f.uid, f.gid)
+}
+
+// Remove deletes the folder of a server, whatever the game left in it.
+func (f *Folders) Remove(id string) error {
+	if err := f.check(id); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	return f.root.RemoveAll(id)
+}
